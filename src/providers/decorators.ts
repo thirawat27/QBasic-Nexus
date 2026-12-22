@@ -3,6 +3,8 @@ import { mightContainTodoKeyword, scanTodoComments } from '../shared/todoComment
 import { BoundedCache } from '../shared/boundedCache';
 
 // Matches: _RGB32(r, g, b), _RGBA32(r, g, b, a), _RGB(r, g, b), _RGBA(r, g, b, a)
+// The optional 4th argument is the alpha value, except for _RGB, where it is an
+// image handle.
 const COLOR_PATTERN = /\b(_RGB32|_RGBA32|_RGB|_RGBA)\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?\s*\)/gi;
 
 class QBasicColorProvider {
@@ -24,7 +26,7 @@ class QBasicColorProvider {
     COLOR_PATTERN.lastIndex = 0;
     while ((match = COLOR_PATTERN.exec(text)) !== null) {
       const type = match[1].toUpperCase();
-      const isAlpha = type === '_RGBA' || type === '_RGBA32';
+      const isAlpha = type !== '_RGB';
       
       const r = parseInt(match[2], 10);
       const g = parseInt(match[3], 10);
@@ -60,19 +62,17 @@ class QBasicColorProvider {
     const b = Math.round(color.blue * 255);
     const a = Math.round(color.alpha * 255);
 
-    // Get original text to know if we need RGB or RGBA, and 32-bit or normal
-    let originalText = context.document.getText(context.range);
-    let is32Bit = originalText.toUpperCase().includes('32');
-    let hasAlpha = originalText.toUpperCase().includes('_RGBA');
-
-    let label;
-    if (hasAlpha) {
-      label = is32Bit ? `_RGBA32(${r}, ${g}, ${b}, ${a})` : `_RGBA(${r}, ${g}, ${b}, ${a})`;
-    } else {
-      label = is32Bit ? `_RGB32(${r}, ${g}, ${b})` : `_RGB(${r}, ${g}, ${b})`;
+    // Keep the function the code calls, and its 4th argument
+    COLOR_PATTERN.lastIndex = 0;
+    const original = COLOR_PATTERN.exec(context.document.getText(context.range));
+    const type = original ? original[1].toUpperCase() : '_RGB';
+    let fourth = original?.[5];
+    if (type !== '_RGB' && (type !== '_RGB32' || fourth !== undefined || a !== 255)) {
+      fourth = String(a);
     }
 
-    return [new vscode.ColorPresentation(label)];
+    const args = [r, g, b, ...(fourth === undefined ? [] : [fourth])];
+    return [new vscode.ColorPresentation(`${type}(${args.join(', ')})`)];
   }
 }
 

@@ -1,6 +1,6 @@
 /**
  * QBasic Nexus - Provider: Rename
- * Rename a symbol across the entire workspace (cross-file support)
+ * Rename a symbol in a program and the files it shares through $INCLUDE
  */
 
 import vscode = require('vscode');
@@ -9,7 +9,7 @@ import { PATTERNS } from './patterns';
 import { workspaceAnalyzer } from '../shared/workspaceAnalysis';
 
 class QBasicRenameProvider {
-  async provideRenameEdits(document, position, newName, _token) {
+  async provideRenameEdits(document, position, newName, token) {
     const wordRange = document.getWordRangeAtPosition(
       position,
       PATTERNS.IDENTIFIER,
@@ -32,11 +32,12 @@ class QBasicRenameProvider {
     
     // Search across workspace via workspaceAnalyzer
     // Include declarations so they are renamed too
-    const options = { includeDeclaration: true };
+    const options = { includeDeclaration: true, token };
     const matches = await workspaceAnalyzer.findWorkspaceIdentifierMatches(document, oldName, options);
+    if (!matches) return null;
 
     for (const match of matches) {
-      const uri = vscode.Uri.file(match.file);
+      const uri = match.uri || vscode.Uri.file(match.file);
       const range = new vscode.Range(match.line, match.start, match.line, match.end);
       edits.replace(uri, range, newName);
     }

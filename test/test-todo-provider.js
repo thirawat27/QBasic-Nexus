@@ -200,6 +200,54 @@ test('TodoProvider refreshes only the changed file after initial scan', async ()
   assert(provider.todos.some((todo) => todo.label.includes('rewritten docs')), 'Updated file contents should be reflected in TODO items');
 });
 
+test('TodoProvider keeps changes made while the first scan runs', async () => {
+  const { exports: { QBasicTodoProvider }, vscodeMock } = loadTodoProvider();
+  const provider = new QBasicTodoProvider();
+  const alpha = { fsPath: 'alpha.bas', toString: () => 'alpha.bas' };
+  const shared = { fsPath: 'shared.bas', toString: () => 'shared.bas' };
+  const readFile = vscodeMock.workspace.fs.readFile;
+  vscodeMock.workspace.fs.readFile = async (file) => {
+    const content = await readFile(file);
+    if (file.fsPath === 'beta.bas') {
+      // The scan has read the other files already.
+      vscodeMock.workspace.fs.readFile = readFile;
+      vscodeMock.__fileContents['alpha.bas'] = 'REM TODO: saved meanwhile';
+      provider.refresh(alpha);
+      delete vscodeMock.__fileContents['shared.bas'];
+      provider.remove(shared);
+    }
+    return content;
+  };
+
+  await provider.getChildren();
+  const labels = (await provider.getChildren()).map((todo) => todo.label).join(' | ');
+
+  assert(labels.includes('saved meanwhile'), `The save was lost: ${labels}`);
+  assert(!labels.includes('HACK'), `The deleted file came back: ${labels}`);
+});
+
+test('TodoProvider drops a scan that a full refresh made stale', async () => {
+  const { exports: { QBasicTodoProvider }, vscodeMock } = loadTodoProvider();
+  const provider = new QBasicTodoProvider();
+  const readFile = vscodeMock.workspace.fs.readFile;
+  vscodeMock.workspace.fs.readFile = async (file) => {
+    const content = await readFile(file);
+    if (file.fsPath === 'beta.bas') {
+      vscodeMock.workspace.fs.readFile = readFile;
+      vscodeMock.workspace.workspaceFolders = vscodeMock.workspace.workspaceFolders.slice(0, 1);
+      provider.refresh();
+    }
+    return content;
+  };
+
+  await provider.getChildren();
+
+  assert(
+    !provider.todos.some((todo) => todo.uri.fsPath === 'beta.bas'),
+    'A file of the removed folder is still listed',
+  );
+});
+
 async function run() {
   for (const { name, fn } of tests) {
     try {

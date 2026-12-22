@@ -11,6 +11,9 @@
 
 'use strict';
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { BoundedCache } = require('../src/shared/boundedCache');
 const {
   WorkspaceAnalysis,
@@ -185,7 +188,10 @@ test('Invalidating a workspace file invalidates the memoized analysis', async ()
 test('Workspace identifier matches are memoized per identifier and invalidated on change', async () => {
   const analyzer = makeAnalyzer();
   // Distinct path: getDocumentAnalysis caches by URI + version process-wide.
-  const document = makeDocument('matches.bas', 'Counter = 1\nCounter = Counter + 1');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'qbn-matches-'));
+  const documentPath = path.join(folder, 'matches.bas');
+  fs.writeFileSync(documentPath, '');
+  const document = makeDocument(documentPath, 'Counter = 1\nCounter = Counter + 1');
 
   const first = await analyzer.findWorkspaceIdentifierMatches(
     document,
@@ -212,13 +218,15 @@ test('Workspace identifier matches are memoized per identifier and invalidated o
   );
 
   // A real symbol cache mutation must invalidate every derived memo.
-  analyzer.symbolCache.set('helper.bas', {
-    lines: ['Counter = 9'],
+  // Only a program that shares a file with the document is searched.
+  const helperPath = path.join(folder, 'helper.bas');
+  analyzer.symbolCache.set(helperPath, {
+    lines: ["'$INCLUDE: 'matches.bas'", 'Counter = 9'],
     symbols: [],
     variables: ['Counter'],
     definitions: new Map(),
   });
-  analyzer.lastModified.set('helper.bas', 1);
+  analyzer.lastModified.set(helperPath, 1);
   analyzer._bumpGeneration();
 
   const third = await analyzer.findWorkspaceIdentifierMatches(
@@ -227,11 +235,12 @@ test('Workspace identifier matches are memoized per identifier and invalidated o
   );
   assert(third !== first, 'Cache mutation must invalidate identifier memos');
   assert(
-    third.some((m) => m.file === 'helper.bas'),
-    'Newly cached workspace file must contribute matches',
+    third.some((m) => m.file === helperPath),
+    'A newly cached program that includes the document must contribute matches',
   );
 
   analyzer.dispose();
+  fs.rmSync(folder, { recursive: true, force: true });
 });
 
 test('Analyzer memo caches stay bounded across many documents', async () => {

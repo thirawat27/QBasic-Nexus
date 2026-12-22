@@ -53,7 +53,10 @@ class QBasicTodoProvider {
   declare _fileTodoCache: any;
   declare _initialScanComplete: any;
   declare _scanPromise: any;
+  /** Files changed since they were last read; re-read on the next request. */
   declare _pendingRefreshes: any;
+  /** Bumped by a full refresh, which makes a running scan stale. */
+  declare _scanGeneration: any;
 
   constructor() {
     /** @type {vscode.EventEmitter<void>} */
@@ -64,12 +67,14 @@ class QBasicTodoProvider {
     this._initialScanComplete = false;
     this._scanPromise = null;
     this._pendingRefreshes = new Map();
+    this._scanGeneration = 0;
   }
 
   refresh(target?: vscode.Uri | vscode.TextDocument) {
     if (target) {
       this._pendingRefreshes.set(target.toString(), target);
     } else {
+      this._scanGeneration++;
       this._initialScanComplete = false;
       this._fileTodoCache.clear();
       this._pendingRefreshes.clear();
@@ -86,7 +91,12 @@ class QBasicTodoProvider {
     }
 
     const key = target.toString();
-    this._pendingRefreshes.delete(key);
+    if (this._scanPromise) {
+      // The running scan may have read the file already: check it again after.
+      this._pendingRefreshes.set(key, target);
+    } else {
+      this._pendingRefreshes.delete(key);
+    }
     this._fileTodoCache.delete(key);
     this._rebuildTodos();
     this._onDidChangeTreeData.fire();
@@ -110,6 +120,7 @@ class QBasicTodoProvider {
       return this._scanPromise;
     }
 
+    const generation = this._scanGeneration;
     this._scanPromise = (async () => {
       const nextCache = new Map();
 
@@ -142,9 +153,12 @@ class QBasicTodoProvider {
         }
       }
 
+      if (generation !== this._scanGeneration) return;
+
+      // Pending refreshes stay: those files changed during the scan, which may
+      // have read them before.
       this._fileTodoCache = nextCache;
       this._initialScanComplete = true;
-      this._pendingRefreshes.clear();
       this._rebuildTodos();
     })().finally(() => {
       this._scanPromise = null;
@@ -154,9 +168,9 @@ class QBasicTodoProvider {
   }
 
   async _ensureTodos() {
-    if (!this._initialScanComplete) {
+    // Again when a full refresh made the scan stale.
+    while (!this._initialScanComplete) {
       await this.scanWorkspace();
-      return;
     }
 
     if (this._pendingRefreshes.size === 0) {
@@ -190,7 +204,10 @@ class QBasicTodoProvider {
       const text = UTF8_DECODER.decode(textStr);
       return this._extractTodos(text, file);
     } catch (e) {
-      console.error(`Error scanning file for TODOs: ${file.fsPath}`, e);
+      // A file deleted since it was listed simply has no TODOs.
+      if (e?.code !== 'FileNotFound' && e?.code !== 'ENOENT') {
+        console.error(`Error scanning file for TODOs: ${file.fsPath}`, e);
+      }
       return [];
     }
   }

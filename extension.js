@@ -305,7 +305,8 @@ async function activate(context) {
     vscode.window.registerTreeDataProvider('qbasic-todo', todoProvider),
     vscode.commands.registerCommand('qbasic-nexus.refreshTodo', () => todoProvider.refresh()),
     qbasicFileWatcher.onDidChange((uri) => {
-      workspaceAnalyzer.invalidateFile(uri);
+      // Reads the file only when its time stamp changed: a save in the editor
+      // is reported here too.
       void workspaceAnalyzer.warmFile(uri);
       todoProvider.refresh(uri);
     }),

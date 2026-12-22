@@ -1034,7 +1034,7 @@ KILL "data.txt"
 Write code faster, with fewer bugs, using tooling typically reserved for modern languages like TypeScript or C#.
 
 - **Workspace-Wide IntelliSense** - Smart auto-completion and "Go to Definition" (F12) works flawlessly for your custom `SUB`s, `FUNCTION`s, and `TYPE` structures—even those defined across `$INCLUDE` files.
-- **Cross-File Symbol Renaming (F2)** - Need to rename a variable used 50 times? Do it instantly across the entire workspace (including all included files) safely and accurately.
+- **Cross-File Symbol Renaming (F2)** - Need to rename a variable used 50 times? Do it instantly across the program and every file connected to it through `$INCLUDE`, without touching strings, comments or unrelated programs.
 - **Color Preview & Picker** - Native VS Code visual color picker for `_RGB32`, `_RGBA`, and `_RGB` allowing an immediate visual display of QBasic colors in your code.
 - **Project TODOs View** - Automatically scans your workspace for `TODO:`, `FIXME:`, `BUG:`, and `NOTE:` tags, highlighting them securely in the editor and aggregating them in an interactive sidebar Explorer tree for instant tracking.
 - **Real-Time Semantic Diagnostics (Linting)** - Catch logic and syntax errors _as you type_. The parser dynamically evaluates your document without freezing your editor, providing distinct warnings and semantic checks (e.g., detecting missing labels, unreachable code, `RESUME` misuse, invalid `EXIT`, and type mismatches).
@@ -1125,8 +1125,8 @@ Trigger these via the VS Code Command Palette (`Ctrl+Shift+P`)
 | **QBasic Run in Retro CRT 📺**           | -              | Forces the current file to run in the Webview Visualizer.              |
 | **QBasic Start Interactive Tutorial 🎮** | -              | Opens the 150-lesson interactive training terminal.                    |
 | **QBasic Show Code Statistics 📊**       | `Ctrl+Shift+I` | Provides an instant breakdown of line counts, loops, and SUBs.         |
-| **QBasic Remove Line Numbers 🔢**        | `Ctrl+Alt+R`   | Removes all line numbers from the current file.                        |
-| **QBasic Renumber Lines 🔄**             | `Ctrl+Alt+N`   | Renumbers all lines with customizable start and step values.           |
+| **QBasic Remove Line Numbers 🔢**        | `Ctrl+Alt+R`   | Removes line numbers, except those that code jumps to.                 |
+| **QBasic Renumber Lines 🔄**             | `Ctrl+Alt+N`   | Renumbers lines and updates every `GOTO`, `GOSUB`, `THEN` and so on.   |
 | **QBasic Show ASCII Chart 📋**           | `Ctrl+Alt+A`   | Opens an interactive ASCII reference table.                            |
 | **QBasic Insert CHR$() at Cursor ✍️**    | -              | Inserts a CHR$() code at the current cursor position from ASCII chart. |
 | **Refresh TODOs 🔄**                     | -              | Scans workspace and refreshes the QBasic TODOs panel.                  |

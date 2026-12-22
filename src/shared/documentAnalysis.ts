@@ -6,6 +6,7 @@
 import { KEYWORDS } from '../../languageData';
 import { PATTERNS, makeAssignRegex, makeDimRegex, makeIdentifierRegex } from '../providers/patterns';
 import { BoundedCache } from './boundedCache';
+import { maskCode } from './sourceText';
 
 // A full analysis retains the document split into lines (plus a lazily built
 // uppercase copy), so this cache is the largest heap consumer in the extension
@@ -91,6 +92,8 @@ const GOTO_RE = /\bGOTO\b/gi;
 const GOSUB_RE = /\bGOSUB\b/gi;
 const SELECT_CASE_RE = /^\s*SELECT\s+CASE\b/i;
 const DECLARATION_CONTEXT_RE = /\b(?:DIM|SUB|FUNCTION|TYPE|CONST)\s*$/i;
+// Inside a DATA statement, whose unquoted items are text, not names.
+const DATA_CONTEXT_RE = /(?:^\s*\d*|:)\s*DATA\s[^:]*$/i;
 const DIM_PREFIX_RE = /^\s*DIM\s+(?:SHARED\s+)?/i;
 
 function countRegexMatches(regex, text) {
@@ -510,7 +513,8 @@ function findDefinitionInAnalysis(analysis, identifier) {
 }
 
 /**
- * Find all matches of an identifier in analysis result
+ * Find all matches of an identifier in the code of an analysis result (not in
+ * strings, comments or DATA)
  * @param {DocumentAnalysis} analysis - Document analysis
  * @param {string} identifier - Identifier to find
  * @param {{includeDeclaration?: boolean}} options - Search options
@@ -553,10 +557,16 @@ function findIdentifierMatchesInAnalysis(
     }
 
     let match;
+    const code = maskCode(line);
 
     wordPattern.lastIndex = 0;
 
-    while ((match = wordPattern.exec(line)) !== null) {
+    while ((match = wordPattern.exec(code)) !== null) {
+      const beforeMatch = code.substring(0, match.index);
+      if (DATA_CONTEXT_RE.test(beforeMatch)) {
+        continue;
+      }
+
       if (!includeDeclaration) {
         const isDefinitionMatch =
           definition &&
@@ -568,7 +578,6 @@ function findIdentifierMatchesInAnalysis(
           continue;
         }
 
-        const beforeMatch = line.substring(0, match.index);
         if (DECLARATION_CONTEXT_RE.test(beforeMatch)) {
           continue;
         }

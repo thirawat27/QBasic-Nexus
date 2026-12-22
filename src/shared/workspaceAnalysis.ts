@@ -19,7 +19,11 @@ const workspaceAnalyzer = {
   async findWorkspaceIdentifierMatches(
     document: vscode.TextDocument,
     identifier: string,
-    options: { includeDeclaration?: boolean; awaitWorkspace?: boolean } = {},
+    options: {
+      includeDeclaration?: boolean;
+      awaitWorkspace?: boolean;
+      token?: vscode.CancellationToken;
+    } = {},
   ) {
     return workspaceAnalysisManager
       .getAnalyzer(document?.uri)

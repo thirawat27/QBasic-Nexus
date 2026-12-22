@@ -10,7 +10,7 @@ import { spawn } from 'child_process';
 import { CONFIG } from './constants';
 import { ensureExecutableReady, getExecutableOutputPath, getTerminalLaunchSpec } from './executableUtils';
 import { state } from './state';
-import { getOutputChannel, getConfig, expandHomePath, splitCommandLineArgs, attachProcessTimeout, getTerminal } from './utils';
+import { getOutputChannel, getConfig, expandHomePath, splitCommandLineArgs, attachProcessTimeout, terminateProcess, getTerminal } from './utils';
 import { updateStatusBar } from './statusBar';
 import { refreshAllCompatDiagnostics } from './compatDiagnostics';
 import { findQB64, getCompilerIdentity, getInstallInstructions, verifyQB64 } from './qb64AutoDetect';
@@ -383,6 +383,9 @@ function compileWithQB64(
     const proc = spawn(compilerPath, args, {
       cwd: sourceDir,
       shell: false,
+      // A process group of its own, so stopping the build also stops what QB64
+      // started. Windows needs none (`detached` would open a console there).
+      detached: process.platform !== 'win32',
     });
 
     // Guard against a QB64 process that never exits (stuck backend compile,
@@ -398,34 +401,29 @@ function compileWithQB64(
       );
     });
 
+    let onCanceledExit: (() => void) | null = null;
     const cancelSub = token?.onCancellationRequested?.(() => {
       canceled = true;
       channel.appendLine('\n⏹ Canceled — terminating QB64.');
-      try {
-        proc.kill('SIGTERM');
-      } catch {
-        // Process may already be gone.
-      }
+      onCanceledExit = terminateProcess(proc);
     });
 
     const cleanup = () => {
       cancelTimeout();
       cancelSub?.dispose?.();
+      onCanceledExit?.();
     };
 
     let output = '';
 
-    proc.stdout.on('data', (data) => {
-      const text = data.toString();
-      channel.append(text);
-      output += text;
-    });
-
-    proc.stderr.on('data', (data) => {
-      const text = data.toString();
-      channel.append(text);
-      output += text;
-    });
+    for (const stream of [proc.stdout, proc.stderr]) {
+      // Decode the stream, not each chunk: a chunk can end inside a character.
+      stream.setEncoding('utf8');
+      stream.on('data', (text) => {
+        channel.append(text);
+        output += text;
+      });
+    }
 
     proc.on('error', (err) => {
       cleanup();

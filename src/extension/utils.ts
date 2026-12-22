@@ -7,6 +7,7 @@ import vscode = require('vscode');
 const fs = require('fs').promises;
 import os = require('os');
 import path = require('path');
+import { execFile } from 'child_process';
 import { defu } from 'defu';
 import { CONFIG } from './constants';
 import { state } from './state';
@@ -217,6 +218,119 @@ function splitCommandLineArgs(value) {
   return args;
 }
 
+const KILL_GRACE_MS = 3000;
+
+/**
+ * Windows: end a process and its descendants, looking again until none is
+ * left. `taskkill /T` looks only once, so a child that is started at that
+ * moment (QB64 starts one program after another) survives it, and can no longer
+ * be found once its parent is gone. Processes are told apart by pid and
+ * creation time, because Windows reuses pids. No double quotes: the script is
+ * passed as an argument.
+ */
+function windowsKillTreeScript(pid: number) {
+  return `
+$tree = @{}
+$since = $null
+$quiet = 0
+$clock = [Diagnostics.Stopwatch]::StartNew()
+while ($quiet -lt 2 -and $clock.ElapsedMilliseconds -lt 10000) {
+  $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate -ErrorAction Stop)
+  if ($null -eq $since) {
+    $root = $all | Where-Object { $_.ProcessId -eq ${pid} }
+    if (-not $root) { exit 0 }
+    $since = $root.CreationDate
+    $tree[$root.ProcessId] = $since
+  }
+  do {
+    $new = @($all | Where-Object {
+      $_.CreationDate -ge $since -and $tree.ContainsKey($_.ParentProcessId) -and -not $tree.ContainsKey($_.ProcessId)
+    })
+    foreach ($p in $new) { $tree[$p.ProcessId] = $p.CreationDate }
+  } while ($new.Count -gt 0)
+  $alive = @($all | Where-Object { $tree.ContainsKey($_.ProcessId) -and $tree[$_.ProcessId] -eq $_.CreationDate } | Sort-Object CreationDate)
+  foreach ($p in $alive) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+  if ($alive.Count -gt 0) { $quiet = 0 } else { $quiet++ }
+}
+exit 0`;
+}
+
+/**
+ * Send a signal to a process and everything it started: QB64 runs the C++
+ * compiler through a shell, and killing only QB64 leaves that running.
+ * - Windows has no signals; the whole tree is ended by force. The system tools
+ *   are run by their absolute path, never looked up on PATH.
+ * - Elsewhere the signal goes to the process group, which exists when the
+ *   process was spawned with `detached`.
+ *
+ * @param {import('child_process').ChildProcess} proc
+ * @param {'SIGTERM' | 'SIGKILL'} signal
+ */
+function killProcessTree(proc, signal) {
+  const killOnly = () => {
+    try {
+      proc.kill(signal);
+    } catch {
+      // Process may already be gone; nothing else to do.
+    }
+  };
+
+  if (!proc.pid) {
+    killOnly();
+    return;
+  }
+
+  if (process.platform === 'win32') {
+    // Once it has exited, its pid can belong to another program.
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    const system32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+    execFile(
+      path.join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', windowsKillTreeScript(proc.pid)],
+      { windowsHide: true },
+      (error) => {
+        if (!error || proc.exitCode !== null) return;
+        // PowerShell is missing or not allowed to do this.
+        execFile(
+          path.join(system32, 'taskkill.exe'),
+          ['/PID', String(proc.pid), '/T', '/F'],
+          { windowsHide: true },
+          (taskkillError) => {
+            if (taskkillError) killOnly();
+          },
+        );
+      },
+    );
+    return;
+  }
+
+  try {
+    process.kill(-proc.pid, signal);
+  } catch {
+    // Not a group leader, or the whole group is gone.
+    killOnly();
+  }
+}
+
+/**
+ * Stop a process and everything it started: SIGTERM now, SIGKILL after a short
+ * grace period.
+ *
+ * @param {import('child_process').ChildProcess} proc
+ * @returns {() => void} call when the process has exited
+ */
+function terminateProcess(proc) {
+  killProcessTree(proc, 'SIGTERM');
+  const forceTimer = setTimeout(() => killProcessTree(proc, 'SIGKILL'), KILL_GRACE_MS);
+  forceTimer.unref?.();
+  return () => {
+    // The process ending does not mean its group ended: a child can ignore
+    // SIGTERM. So the SIGKILL still goes out, except on Windows, where the
+    // first call has already ended everything by force.
+    if (process.platform === 'win32') clearTimeout(forceTimer);
+  };
+}
+
 /**
  * Guard a spawned child process against hanging forever.
  *
@@ -225,14 +339,14 @@ function splitCommandLineArgs(value) {
  * wrapping Promise never settles, which leaves state.isCompiling === true and
  * disables Compile/Run until the window is reloaded.
  *
- * Attaches a timer that SIGTERMs the process, then SIGKILLs it after a short
- * grace period. The process 'close'/'error' handler must call the returned
+ * Attaches a timer that stops the process and everything it started (see
+ * terminateProcess). The process 'close'/'error' handler must call the returned
  * canceller so a normal, fast build never gets killed.
  *
  * @param {import('child_process').ChildProcess} proc
  * @param {number} timeoutMs  0 (or non-positive) disables the guard
  * @param {() => void} [onTimeout] invoked once, right before SIGTERM
- * @returns {() => void} cancel — clears both timers; safe to call repeatedly
+ * @returns {() => void} cancel — ends the guard; safe to call repeatedly
  */
 function attachProcessTimeout(proc, timeoutMs, onTimeout) {
   const normalized = Math.trunc(Number(timeoutMs));
@@ -240,7 +354,7 @@ function attachProcessTimeout(proc, timeoutMs, onTimeout) {
     return () => {};
   }
 
-  let forceTimer = null;
+  let onExit = null;
   let killTimer = setTimeout(() => {
     killTimer = null;
     try {
@@ -248,20 +362,7 @@ function attachProcessTimeout(proc, timeoutMs, onTimeout) {
     } catch {
       // Ignore reporting failures; killing the process is what matters.
     }
-    try {
-      proc.kill('SIGTERM');
-    } catch {
-      // Process may already be gone; nothing else to do.
-    }
-    forceTimer = setTimeout(() => {
-      forceTimer = null;
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        // Already exited between SIGTERM and the grace deadline.
-      }
-    }, 3000);
-    forceTimer.unref?.();
+    onExit = terminateProcess(proc);
   }, normalized);
   killTimer.unref?.();
 
@@ -270,10 +371,8 @@ function attachProcessTimeout(proc, timeoutMs, onTimeout) {
       clearTimeout(killTimer);
       killTimer = null;
     }
-    if (forceTimer) {
-      clearTimeout(forceTimer);
-      forceTimer = null;
-    }
+    onExit?.();
+    onExit = null;
   };
 }
 
@@ -363,6 +462,7 @@ export {
   debounce,
   throttle,
   attachProcessTimeout,
+  terminateProcess,
   getOutputChannel,
   getTerminal,
   fileExists,

@@ -2,6 +2,19 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [Unreleased]
+
+### 🐛 Bug Fixes
+
+- **Renumber Lines keeps the program working**: `GOTO`, `GOSUB`, `THEN`, `ELSE`, `RESTORE`, `RESUME`, `RUN`, `RETURN`, `ON ... GOTO` lists and `ERL = n` now follow the new numbers, also outside the selection. Several selections share one sequence, and a selection whose new numbers are already used elsewhere is refused.
+- **Remove Line Numbers keeps the numbers that code jumps to**, and says how many it kept.
+- **Rename and Find All References touch only code of the same program**: strings, comments and `DATA` are left alone, and so are programs that merely use the same name. Files connected through `$INCLUDE` are followed in both directions, and unsaved changes in open files are used.
+- **Stopping a build, or its time-out, also stops the C++ compiler** and everything else QB64 started, instead of only QB64.
+- **The colour picker keeps the function you wrote**: `_RGB(32, 1, 2)` no longer turns into `_RGB32`, and the alpha value of `_RGB32(r, g, b, a)` is shown and kept.
+- **Thai and other non-ASCII text in build output is no longer broken** when a character arrives in two pieces.
+- **The TODO view no longer misses files saved, deleted or removed from the workspace during its first scan.**
+- **Saving a file analyses it once** instead of twice.
+
 ## [2.0.0] - 2026-11-19
 
 ### 💥 Breaking Changes

@@ -30,6 +30,29 @@ export interface FileAnalysisEntry {
 
 const WORKSPACE_PARSE_YIELD_INTERVAL = 25;
 
+/**
+ * Comparison key for a file path: Windows file names are case-insensitive, and
+ * an $INCLUDE can be written in another case.
+ */
+function pathKey(filePath: string) {
+  const resolved = path.resolve(filePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** The open editor document for a file, whose text may be unsaved. */
+function findOpenDocument(filePath: string) {
+  const key = pathKey(filePath);
+  return (vscode?.workspace?.textDocuments || []).find(
+    (doc) => doc.uri?.scheme === 'file' && pathKey(doc.uri.fsPath) === key,
+  );
+}
+
+function hasUnsavedEditsElsewhere(document: import('vscode').TextDocument) {
+  return (vscode?.workspace?.textDocuments || []).some(
+    (doc) => doc.isDirty && doc.uri.toString() !== document.uri.toString(),
+  );
+}
+
 function yieldToEventLoop() {
   return new Promise((resolve) => setImmediate(resolve));
 }
@@ -43,6 +66,8 @@ class WorkspaceAnalysis {
   declare workspaceId: any;
   declare symbolCache: any;
   declare lastModified: any;
+  /** The parse running for each file, see parseFileSymbols. */
+  declare _runningParses: Map<string, Promise<DocumentAnalysis | null>>;
   declare isRefreshing: any;
   declare _refreshPromise: any;
   declare _hasParsedWorkspace: any;
@@ -54,6 +79,7 @@ class WorkspaceAnalysis {
     this.workspaceId = workspaceId;
     this.symbolCache = new Map();
     this.lastModified = new Map();
+    this._runningParses = new Map();
     this.isRefreshing = false;
     this._refreshPromise = null;
     this._hasParsedWorkspace = false;
@@ -115,10 +141,28 @@ class WorkspaceAnalysis {
     return this._refreshPromise;
   }
 
-  async parseFileSymbols(filePath) {
+  /**
+   * The analysis of a file on disk, read only when the file changed since. A
+   * request made while the file is being parsed waits for that parse and then
+   * checks the file again, so a save reported twice (by the editor and by the
+   * file watcher) is read once.
+   * @returns null when the file cannot be read
+   */
+  parseFileSymbols(filePath: string): Promise<DocumentAnalysis | null> {
+    const running = this._runningParses.get(filePath) || Promise.resolve(null);
+    const parse = running.then(() => this._readFileSymbols(filePath));
+    this._runningParses.set(filePath, parse);
+    void parse.then(() => {
+      if (this._runningParses.get(filePath) === parse) this._runningParses.delete(filePath);
+    });
+    return parse;
+  }
+
+  /** Never rejects. */
+  async _readFileSymbols(filePath) {
     try {
       const stat = await fs.promises.stat(filePath);
-      const lastMod = stat.mtimeMs;
+      const lastMod = `${stat.mtimeMs}:${stat.size}`;
 
       if (this.symbolCache.has(filePath) && this.lastModified.get(filePath) === lastMod) {
         return this.symbolCache.get(filePath);
@@ -262,10 +306,100 @@ class WorkspaceAnalysis {
     return mergedAnalysis;
   }
 
+  /** A file's analysis for a search: its open document's text, else the disk's. */
+  async _getSearchTarget(filePath: string) {
+    const open = findOpenDocument(filePath);
+    if (open) return { analysis: getDocumentAnalysis(open), uri: open.uri };
+    const analysis: DocumentAnalysis | null =
+      this.symbolCache.get(filePath) || (await this.parseFileSymbols(filePath));
+    return { analysis, uri: null };
+  }
+
+  /**
+   * The other files a rename of `identifier` in `document` must cover: the
+   * files the document includes (recursively), and every program that includes
+   * a file the rename changes, with that program's own includes. Programs that
+   * merely use the same name are not related.
+   */
+  async _findRelatedFiles(
+    document: import('vscode').TextDocument,
+    identifier: string,
+    token?: import('vscode').CancellationToken,
+  ): Promise<string[]> {
+    const selfKey = pathKey(document.uri.fsPath);
+    const workspaceDir = vscode?.workspace?.getWorkspaceFolder?.(document.uri)?.uri.fsPath || null;
+    const knownPaths = new Map<string, string>();
+    for (const filePath of this.symbolCache.keys()) knownPaths.set(pathKey(filePath), filePath);
+
+    const files = new Map<string, { includes: string[]; usesName: boolean }>();
+    const describe = async (filePath: string) => {
+      const key = pathKey(filePath);
+      let file = files.get(key);
+      if (!file) {
+        const analysis =
+          key === selfKey ? getDocumentAnalysis(document) : (await this._getSearchTarget(filePath)).analysis;
+        const includes = findIncludeDirectives(analysis?.lines)
+          .map((directive) =>
+            resolveIncludePath(directive.path, { documentDir: path.dirname(filePath), workspaceDir }),
+          )
+          .filter(Boolean)
+          .map((include) => knownPaths.get(pathKey(include)) || include);
+        file = { includes, usesName: findIdentifierMatchesInAnalysis(analysis, identifier).length > 0 };
+        files.set(key, file);
+      }
+      return file;
+    };
+
+    /** The file and everything it includes, by path key. */
+    const collectProgram = async (root: string) => {
+      const program = new Map<string, string>();
+      const queue = [root];
+      while (queue.length > 0) {
+        const filePath = queue.pop();
+        const key = pathKey(filePath);
+        if (program.has(key)) continue;
+        program.set(key, filePath);
+        queue.push(...(await describe(filePath)).includes);
+      }
+      return program;
+    };
+
+    const related = await collectProgram(document.uri.fsPath);
+    const others: Array<Map<string, string>> = [];
+    for (const filePath of [...knownPaths.values()]) {
+      if (token?.isCancellationRequested) return [];
+      others.push(await collectProgram(filePath));
+    }
+
+    // A program that joins can bring in more changed files: repeat until stable.
+    const isChanged = (key: string) => related.has(key) && (key === selfKey || files.get(key).usesName);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const program of others) {
+        const keys = [...program.keys()];
+        if (!keys.some(isChanged) || keys.every((key) => related.has(key))) continue;
+        for (const [key, filePath] of program) related.set(key, filePath);
+        grew = true;
+      }
+    }
+
+    related.delete(selfKey);
+    return [...related.values()];
+  }
+
+  /**
+   * Every match of an identifier in the document's program (see
+   * _findRelatedFiles), or null when canceled: a rename must never apply only
+   * a part of its edits.
+   */
   async findWorkspaceIdentifierMatches(
     document: import('vscode').TextDocument,
     identifier: string,
-    options: { includeDeclaration?: boolean; awaitWorkspace?: boolean } = {},
+    options: {
+      includeDeclaration?: boolean;
+      awaitWorkspace?: boolean;
+      token?: import('vscode').CancellationToken;
+    } = {},
   ) {
     const awaitWorkspace = options.awaitWorkspace !== false;
 
@@ -282,7 +416,10 @@ class WorkspaceAnalysis {
         options.includeDeclaration === false ? 0 : 1
       }`,
     );
-    if (memoKey !== null) {
+    // Edits in other open documents do not bump the generation, so a result
+    // that depends on them is neither reused nor stored.
+    const isMemoUsable = () => memoKey !== null && !hasUnsavedEditsElsewhere(document);
+    if (isMemoUsable()) {
       const cached = this._matchCache.get(memoKey);
       if (cached && cached.generation === this._generation) {
         return cached.matches;
@@ -294,19 +431,22 @@ class WorkspaceAnalysis {
     // Check the current document first
     const localMatches = findIdentifierMatchesInAnalysis(getDocumentAnalysis(document), identifier, options);
     for (const match of localMatches) {
-        allMatches.push({ ...match, file: document.uri.fsPath });
+        allMatches.push({ ...match, file: document.uri.fsPath, uri: document.uri });
     }
 
-    for (const [filePath, analysis] of this.symbolCache.entries()) {
-      if (filePath === document.uri.fsPath) continue; // Already handled
-      
-      const fileMatches = findIdentifierMatchesInAnalysis(analysis, identifier, options);
-      for (const match of fileMatches) {
-        allMatches.push({ ...match, file: filePath });
+    const { token } = options;
+    const isUntitled = document.uri.scheme === 'untitled';
+    const relatedFiles = isUntitled ? [] : await this._findRelatedFiles(document, identifier, token);
+    for (const filePath of relatedFiles) {
+      const { analysis, uri } = await this._getSearchTarget(filePath);
+      for (const match of findIdentifierMatchesInAnalysis(analysis, identifier, options)) {
+        allMatches.push({ ...match, file: filePath, uri });
       }
     }
 
-    if (memoKey !== null) {
+    if (token?.isCancellationRequested) return null;
+
+    if (isMemoUsable()) {
       this._matchCache.set(memoKey, {
         generation: this._generation,
         matches: allMatches,

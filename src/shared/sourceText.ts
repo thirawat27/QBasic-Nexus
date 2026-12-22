@@ -17,7 +17,6 @@ function maskCode(line = '') {
   const text = String(line);
   let out = '';
   let inString = false;
-  let statementStart = true;
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -34,7 +33,6 @@ function maskCode(line = '') {
 
     if (ch === '"') {
       inString = true;
-      statementStart = false;
       out += ch;
       continue;
     }
@@ -43,18 +41,15 @@ function maskCode(line = '') {
       return out + ' '.repeat(text.length - i);
     }
 
+    // REM is reserved, so as a whole word it always starts a comment, also
+    // after a line number or THEN.
     if (
-      statementStart &&
+      (i === 0 || /[\s:]/.test(text[i - 1])) &&
       /^REM(?![A-Za-z0-9_$%!#&])/i.test(text.slice(i, i + 4))
     ) {
       return out + ' '.repeat(text.length - i);
     }
 
-    if (ch === ':') {
-      statementStart = true;
-    } else if (!/\s/.test(ch)) {
-      statementStart = false;
-    }
     out += ch;
   }
 

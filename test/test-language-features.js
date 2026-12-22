@@ -74,6 +74,8 @@ test('maskCode blanks strings and comments but keeps columns', () => {
   assert.equal(masked.trimEnd(), 'PRINT "   "');
   assert.equal(maskCode('x = 1: REM comment').trimEnd(), 'x = 1:');
   assert.equal(maskCode('REMARK = 1'), 'REMARK = 1');
+  assert.equal(maskCode('10 REM total').trimEnd(), '10');
+  assert.equal(maskCode('IF x THEN REM total').trimEnd(), 'IF x THEN');
 });
 
 test('normalizeName drops type suffixes', () => {

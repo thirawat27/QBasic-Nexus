@@ -5,7 +5,9 @@ const { KEYWORDS, FUNCTIONS } = require('../languageData');
 const SNIPPETS = require('../../snippets/qbasic.json'); // run from out/test
 const {
   removeLineNumbersFromText,
+  removeLineNumbersInLines,
   renumberLinesFromText,
+  renumberLinesInLines,
 } = require('../src/commands/lineNumbers');
 const {
   buildChrQuickPickItems,
@@ -87,6 +89,90 @@ test('renumberLines respects custom start and step values', () => {
     '10 PRINT "A"\n20 PRINT "B"\n30 PRINT "C"',
     'Custom line numbering was not applied',
   );
+});
+
+test('renumberLines updates every statement that names a line', () => {
+  const input = [
+    '10 PRINT "GOTO 10" \' GOTO 10',
+    '20 IF x THEN 10 ELSE 30',
+    '30 ON x GOTO 10, 20,30',
+    '40 ON x GOSUB 010 , 60',
+    '50 RESTORE 10: GO TO 20: GO SUB 60',
+    '60 ON ERROR GOTO 80: RETURN',
+    '70 ON ERROR GOTO 0: x = 10: DATA 10',
+    '80 IF ERL = 20 THEN RESUME 30 ELSE RESUME 0',
+    '90 REM GOTO 10',
+    '95 GOTO 999',
+  ].join('\n');
+  assertEqual(
+    renumberLinesFromText(input, { start: 100, step: 10 }).text,
+    [
+      '100 PRINT "GOTO 10" \' GOTO 10',
+      '110 IF x THEN 100 ELSE 120',
+      '120 ON x GOTO 100, 110,120',
+      '130 ON x GOSUB 100 , 150',
+      '140 RESTORE 100: GO TO 110: GO SUB 150',
+      '150 ON ERROR GOTO 170: RETURN',
+      '160 ON ERROR GOTO 0: x = 10: DATA 10',
+      '170 IF ERL = 110 THEN RESUME 120 ELSE RESUME 0',
+      '180 REM GOTO 10',
+      '190 GOTO 999',
+    ].join('\n'),
+    'Jump targets were not renumbered with their lines',
+  );
+});
+
+test('renumberLines keeps a number on a blank line that is jumped to', () => {
+  assertEqual(
+    renumberLinesFromText('10 PRINT 1\n20 GOTO 30\n30\n').text,
+    '1 PRINT 1\n2 GOTO 3\n3\n',
+    'GOTO lost its target',
+  );
+});
+
+test('renumberLines numbers several selections in one sequence', () => {
+  const result = renumberLinesInLines(
+    ['10 PRINT A', '20', '30 PRINT C', '40 GOTO 20'],
+    { start: 100, step: 10 },
+    [{ start: 0, end: 1 }, { start: 3, end: 3 }],
+  );
+  assertEqual(
+    result.lines.join('\n'),
+    '100 PRINT A\n110\n30 PRINT C\n120 GOTO 110',
+    'Selections must share one sequence and update the jump',
+  );
+});
+
+test('renumberLines updates jumps outside the selection', () => {
+  const result = renumberLinesInLines(
+    ['10 GOTO 20', '20 PRINT 1'],
+    { start: 500, step: 10 },
+    [{ start: 1, end: 1 }],
+  );
+  assertEqual(result.lines.join('\n'), '10 GOTO 500\n500 PRINT 1', 'The jump outside was not updated');
+});
+
+test('renumberLines refuses a selection whose numbers repeat ones outside it', () => {
+  const lines = ['10 PRINT 1', '20 PRINT 2', '30 PRINT 3'];
+  const result = renumberLinesInLines(lines, { start: 10, step: 10 }, [{ start: 1, end: 1 }]);
+  assertEqual(result.conflicts.join(','), '10', 'Expected the repeated number to be reported');
+  assertEqual(result.changed, 0, 'Nothing may change');
+  assertEqual(result.lines.join('\n'), lines.join('\n'), 'Nothing may change');
+});
+
+test('removeLineNumbers keeps the numbers that are jumped to', () => {
+  const result = removeLineNumbersFromText('10 PRINT 1\n20 PRINT 2 \' GOTO 20\n030 END\n40 IF x THEN 10 ELSE 30');
+  assertEqual(
+    result.text,
+    '10 PRINT 1\nPRINT 2 \' GOTO 20\n030 END\nIF x THEN 10 ELSE 30',
+    'A jump lost its target',
+  );
+  assertEqual(result.kept, 2, 'Expected the kept numbers to be counted');
+});
+
+test('removeLineNumbers sees jumps outside the selection', () => {
+  const result = removeLineNumbersInLines(['10 GOTO 20', '20 END', '30 END'], [{ start: 1, end: 2 }]);
+  assertEqual(result.lines.join('\n'), '10 GOTO 20\n20 END\nEND', 'Only line 30 may lose its number');
 });
 
 test('ASCII chart maps CP437 box drawing characters correctly', () => {

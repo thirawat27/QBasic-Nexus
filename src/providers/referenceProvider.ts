@@ -8,7 +8,7 @@ import { PATTERNS } from './patterns';
 import { workspaceAnalyzer } from '../shared/workspaceAnalysis';
 
 class QBasicReferenceProvider {
-  async provideReferences(document, position, context) {
+  async provideReferences(document, position, context, token) {
     const wordRange = document.getWordRangeAtPosition(
       position,
       PATTERNS.IDENTIFIER,
@@ -18,12 +18,14 @@ class QBasicReferenceProvider {
     const word = document.getText(wordRange);
     const matches = await workspaceAnalyzer.findWorkspaceIdentifierMatches(document, word, {
       includeDeclaration: context.includeDeclaration,
+      token,
     });
+    if (!matches) return null;
 
     return matches.map(
-      ({ file, line, start, end }) =>
+      ({ file, uri, line, start, end }) =>
         new vscode.Location(
-          vscode.Uri.file(file),
+          uri || vscode.Uri.file(file),
           new vscode.Range(line, start, line, end),
         ),
     );
