@@ -16,7 +16,7 @@
   </p>
   <p>
      <img src="https://img.shields.io/open-vsx/v/thirawat27/qbasic-nexus" alt="Version" />
-    <img src="https://img.shields.io/badge/VS%20Code-1.107.0+-green.svg" alt="VS Code" />
+    <img src="https://img.shields.io/badge/VS%20Code-1.125.0+-green.svg" alt="VS Code" />
     <img src="https://img.shields.io/badge/license-MIT-orange.svg" alt="License" />
     
   </p>
@@ -28,8 +28,23 @@
 
 ---
 
+## 🖼️ Showcase
+
+<table align="center">
+  <tr>
+    <td width="50%" align="center"><img src="./assets/showcase/editor.png" width="100%" alt="A BASIC program in the editor with parameter names and references"><br><b>Editor</b><br>Colours, parameter names and references</td>
+    <td width="50%" align="center"><img src="./assets/showcase/crt.png" width="100%" alt="A times table running in the retro CRT"><br><b>Retro CRT</b><br>The program runs inside VS Code</td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="./assets/showcase/tutorial.png" width="100%" alt="The list of tutorial levels"><br><b>Interactive tutorial</b><br>Levels from Hello World up</td>
+  </tr>
+</table>
+
+---
+
 ## 📖 Table of Contents
 
+- [🖼️ Showcase](#️-showcase)
 - [📖 Table of Contents](#-table-of-contents)
 - [⚙️ Prerequisites](#️-prerequisites)
 - [🚀 Getting Started](#-getting-started)
@@ -562,6 +577,19 @@ Linux    /home/yourname/qb64/qb64
 ```
 
 **Note** - Most users can leave this empty. Only modify if you know what specific QB64 flags you need.
+
+---
+
+**External Build Timeout**
+
+- **Setting Name** - `qbasic-nexus.externalBuildTimeoutMs`
+- **Type** - Number (milliseconds)
+- **Default** - `300000` (5 minutes)
+
+**What this does**
+
+- Stops a build that does not finish in time, and the C++ compiler that QB64 started with it, so a hung compiler never leaves Compile or Compile & Run stuck
+- Set to `0` to turn the limit off
 
 ### Worker Resilience Settings
 
@@ -1760,7 +1788,7 @@ Comprehensive guide to solving common issues with QBasic Nexus.
 
 **Solutions**
 
-1. Check VS Code version - Requires 1.107.0 or higher
+1. Check VS Code version - Requires 1.125.0 or higher
 2. Reload VS Code - Press `Ctrl+Shift+P` > "Developer Reload Window"
 3. Reinstall extension - Uninstall, restart VS Code, reinstall
 4. Check for conflicting extensions - Disable other BASIC extensions
