@@ -16,6 +16,7 @@ All notable changes to "QBasic Nexus" extension will be documented in this file.
 - **`SADD` and `VARSEG` work for text**, and `PEEK` reaches variables without `DEF SEG`.
 - **One-line `SUB`s see changes to the variable of the caller** at once.
 - **`MID$(a$, 0) = b$`** and other starts before the text leave out that part instead of raising error 5.
+- **Compiled Node.js programs show all their output on Linux.** The end was cut off when the reader was slow.
 - **`_INSTRREV` with an empty search text** gives the position that QB64 gives.
 
 ### 📝 Documentation

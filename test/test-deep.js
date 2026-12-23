@@ -832,6 +832,23 @@ test('$DYNAMIC may stand on any line', () => {
   for (const program of programs) new InternalTranspiler().transpile(program, 'node');
 });
 
+test('OPTION _EXPLICIT and _EXPLICITARRAY raise no warning of their own', () => {
+  const messages = (source) => new InternalTranspiler().lint(source).map((error) => error.message);
+  for (const option of ['OPTION _EXPLICIT', 'Option _ExplicitArray', 'OPTION BASE 1: OPTION _EXPLICIT']) {
+    const found = messages(`${option}\nDIM x AS LONG, a(3) AS LONG\nx = 1: a(1) = x`);
+    if (found.length) throw new Error(`${option}: ${found}`);
+  }
+  // Only what has no DIM is reported; _EXPLICITARRAY leaves plain variables alone.
+  const cases = [
+    ['OPTION _EXPLICIT\nx = 1', "Variable 'x' (SINGLE) not defined"],
+    ['OPTION _EXPLICITARRAY\nx = 1: a(1) = x', "Array 'a' (SINGLE) not defined"],
+  ];
+  for (const [source, expected] of cases) {
+    const found = messages(source).join();
+    if (found !== expected) throw new Error(`Expected ${expected}, got ${found}`);
+  }
+});
+
 test('Large code transpile', () => {
   const lines = [];
   for (let i = 0; i < 100; i++) {

@@ -4472,13 +4472,8 @@ break _qbRestart;
   ${
     this.target === 'node'
       ? `
-  // Flush stdout before exit
-  if (process.stdout.write('')) {
-    rl.close();
-    process.exit(0);
-  } else {
-    process.stdout.once('drain', () => { rl.close(); process.exit(0); });
-  }`
+  // Exit once everything written before has gone out: a pipe may still hold it.
+  process.stdout.write('', () => { rl.close(); process.exit(0); });`
       : ''
   }
 }

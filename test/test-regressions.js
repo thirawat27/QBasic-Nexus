@@ -542,6 +542,24 @@ test('One save reads and parses the file once', async () => {
   }
 });
 
+// Linux cut off the end of the output: a full pipe still held it when the program exited.
+test('A program ends only after all its output has gone out', async () => {
+  const Transpiler = require('../src/compiler/transpiler');
+  const script = path.join(root, 'output.js');
+  const source = 'FOR i = 1 TO 1500: PRINT "abcdef";: NEXT: PRINT "last"';
+  fs.writeFileSync(script, new Transpiler().transpile(source, 'node'));
+
+  const child = childProcess.spawn(process.execPath, [script]);
+  let output = '';
+  child.stdout.on('data', (text) => (output += text));
+  const closed = new Promise((resolve) => child.on('close', resolve));
+  child.stdin.end();
+  // The reader is busy while the program runs.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+  await closed;
+  assert(output.trim() === `${'abcdef'.repeat(1500)}last`, `Only ${output.length} characters arrived`);
+});
+
 (async () => {
   for (const { name, fn } of tests) {
     try {
