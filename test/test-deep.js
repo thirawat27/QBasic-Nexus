@@ -849,6 +849,28 @@ test('OPTION _EXPLICIT and _EXPLICITARRAY raise no warning of their own', () => 
   }
 });
 
+test('Lint finds what QB64-PE does not compile', () => {
+  const cases = [
+    ['DIM a(3) AS LONG, b(3) AS INTEGER\n_ARRAYCOPY a() TO b()', '_ARRAYCOPY requires arrays with the same element type.'],
+    ['TYPE t\nn AS LONG\nEND TYPE\nDIM a(3) AS t, b(3) AS t\n_ARRAYCOPY a() TO b()', '_ARRAYCOPY supports only arrays of numbers or STRING.'],
+    ['DIM a(3) AS LONG, b(3) AS LONG\n_ARRAYCOPY a TO b', '_ARRAYCOPY source must be an array.'],
+    ['DIM a(3) AS LONG, b(3) AS LONG\n_ARRAYCOPY a(1 TO 2) TO b(1)', ''],
+    ['ON ERROR GOTO _NEWHANDLER 0', 'Expected a label after _NEWHANDLER'],
+    ['ON ERROR GOTO _LASTHANDLER foo\nfoo:', 'Expected the end of the statement after _LASTHANDLER'],
+    ['ON ERROR GOTO _NEWHANDLER h\nON ERROR GOTO _LASTHANDLER\nEND\nh: RESUME NEXT', ''],
+    ['PRINT _CHR_TAB', "Invalid variable name '_CHR_TAB'"],
+    ['DIM _abc AS LONG', "Invalid variable name '_abc'"],
+    ['CONST _k = 3', "Invalid name '_k'"],
+    ['SUB _s\nEND SUB', "Invalid name '_s'"],
+    ['__x = 3: PRINT __x', ''],
+    ['$IF NOT LINUX THEN\nPRINT 1\n$END IF', 'Invalid Resolution of $IF; check statements'],
+  ];
+  for (const [source, expected] of cases) {
+    const found = new InternalTranspiler().lint(source).map((item) => item.message).join();
+    if (expected ? !found.startsWith(expected) : found) throw new Error(`${source}: expected ${expected}, got ${found}`);
+  }
+});
+
 test('Large code transpile', () => {
   const lines = [];
   for (let i = 0; i < 100; i++) {

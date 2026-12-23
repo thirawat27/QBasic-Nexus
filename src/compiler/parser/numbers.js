@@ -53,7 +53,8 @@ const RESULT_TYPES = {
     '_RGB', '_RGBA', '_RGB32', '_RGBA32', '_HSB32', '_HSBA32', '_ADLER32', '_CRC32', '_DEFAULTCOLOR',
     '_BACKGROUNDCOLOR', '_PALETTECOLOR', '_COLORCHOOSERDIALOG',
   ],
-  i64: ['_SHL', '_SHR', '_ROUND', '_FILELEN', '_OFFSET', '_SETBIT', '_RESETBIT', '_TOGGLEBIT'],
+  i64: ['_ROUND', '_FILELEN', '_OFFSET'],
+  u64: ['_SHL', '_SHR', '_SETBIT', '_RESETBIT', '_TOGGLEBIT'],
   f32: ['RND', 'CSNG', 'CVS', '_CVS', 'CVSMBF'],
   f64: [
     'CDBL', '_PI', 'CVD', '_CVD', 'CVDMBF', '_UPTIME', '_HUE32', '_SATURATION32', '_BRIGHTNESS32',
@@ -67,6 +68,10 @@ const RESULT_TYPE_BY_NAME = new Map(
   ),
 );
 
+/** These take the result of an operation as a signed number, also when it has 64 bits without a sign. */
+const TAKES_SIGNED = new Set([
+  'STR$', 'HEX$', 'OCT$', '_BIN$', 'ABS', 'SGN', 'INT', 'FIX', '_CEIL', '_TOSTR$', '_MIN', '_MAX', '_CLAMP',
+]);
 /** The result has the type of the argument. */
 const SAME_TYPE = new Set(['ABS', 'INT', 'FIX', '_CEIL']);
 /** The result is SINGLE for small arguments and DOUBLE for the others. */
@@ -76,6 +81,7 @@ const TYPED_FUNCS = new Set(['_MEMGET', '_CV', '_CAST', '_IIF']);
 /** These take a 64-bit integer as it is. */
 const TAKES_INTEGER64 = new Set([
   'STR$', 'HEX$', 'OCT$', 'ABS', 'INT', 'FIX', 'SGN', 'CLNG', 'CINT', 'CSNG', 'CDBL', '_SHL', '_SHR',
+  '_SETBIT', '_RESETBIT', '_TOGGLEBIT', '_READBIT', '_ROL', '_ROR', '_TOSTR$',
 ]);
 
 const isInteger = (type) => type in INTEGER_BITS;
@@ -158,10 +164,11 @@ module.exports = {
     const argument = argumentTypes?.[0];
     if (!this._isNumberType(argument)) return null;
     if (upper === '_MIN' || upper === '_MAX' || upper === '_CLAMP') {
-      return argumentTypes.reduce((left, right) => this._binaryType(left, right, '+'));
+      const type = argumentTypes.map((item) => this._signedType(item)).reduce((left, right) => this._binaryType(left, right, '+'));
+      return type?.name === 'u64' ? this._numberType('u64') : type;
     }
     if (upper === '_ROL' || upper === '_ROR') return this._numberType(argument.name.replace(/^[if]/, 'u'));
-    if (SAME_TYPE.has(upper)) return this._numberType(argument.name);
+    if (SAME_TYPE.has(upper)) return this._numberType(this._signedType(argument).name);
     // Rounded where it is printed or stored, not inside a longer expression.
     if (FLOAT_RESULT.has(upper)) return { ...this._numberType(this._floatTypeOf(argument.name)), isWide: true };
     return null;
@@ -175,21 +182,29 @@ module.exports = {
 
   /** A call of a built-in function, with what its number types ask for. */
   _wrapBuiltinCall(upper, fnName, args, types) {
+    // Next to a fraction the number keeps the value that it has without a sign.
+    if (TAKES_SIGNED.has(upper) && (!/^_(?:MIN|MAX|CLAMP)$/.test(upper) || types.every((item) => isInteger(item?.name)))) {
+      args = args.map((arg, index) => this._signedCode(arg, types[index]));
+      types = types.map((item) => this._signedType(item));
+    }
     const type = types[0];
     if (type?.name === 'i64' || type?.name === 'u64') {
       if (upper === 'INT' || upper === 'FIX' || upper === '_CEIL') return `(${args[0]})`;
       if (upper === 'ABS' || upper === 'SGN') return `_qb${upper}64(${args[0]})`;
     }
+    // Whole numbers stay whole; next to a fraction they are fractions too.
+    const isWhole = /^_(?:MIN|MAX|CLAMP)$/.test(upper) && types.every((item) => isInteger(item?.name));
     const values = args.map((arg, index) =>
-      /64$/.test(types[index]?.name || '') && !types[index].isConst && !TAKES_INTEGER64.has(upper)
+      !isWhole && /64$/.test(types[index]?.name || '') && !types[index].isConst && !TAKES_INTEGER64.has(upper)
         ? `_qbNumber(${arg})`
         : arg,
     );
     if (upper === 'STR$') return this._numberText(values[0], type, '_qbStr');
     if (/^(HEX|OCT|_?BIN)\$$/.test(upper)) {
       // A negative number fills its type; what an operator made has no size of its own.
-      const bits = type?.isResult || (type?.name === 'i64' && !type.isVariable) ? 0 : INTEGER_BITS[type?.name] || 32;
-      return `${fnName}(${values[0]}, ${bits})`;
+      const bits = type?.isResult || (/64$/.test(type?.name || '') && !type.isVariable) ? 0 : INTEGER_BITS[type?.name] || 32;
+      const value = type?.name === 'u64' && bits === 0 ? `_qbWrap(${values[0]}, 64, false)` : values[0];
+      return `${fnName}(${value}, ${bits})`;
     }
     if (upper === '_TOSTR$') return `_xToStr(${[values[0], `"${type?.name || 'f64'}"`, ...values.slice(1)].join(', ')})`;
     if (upper === '_ROL' || upper === '_ROR') {
@@ -202,11 +217,12 @@ module.exports = {
   /** Code for a number as text: `helper` is _qbStr, _qbItem or _qbBare. */
   _numberText(value, type, helper) {
     if (type?.name === 'str') return value;
-    return type ? `${helper}(${value}, "${type.name}")` : `${helper}(${value})`;
+    return type ? `${helper}(${this._signedCode(value, type)}, "${this._signedType(type).name}")` : `${helper}(${value})`;
   },
 
   /** An operand of PRINT USING: `^^^^` shows a DOUBLE with a D. */
   _usingValue(value, type) {
+    if (this._signedType(type) !== type) return this._signedCode(value, type);
     if (type?.name === 'f32' && (type.isConst || type.isWide)) return `Math.fround(${value})`;
     if (type?.name === 'f64') return `_qbUsing(${value}, "D")`;
     return type?.name === 'fx' ? `_qbUsing(${value}, "F")` : value;
@@ -230,6 +246,8 @@ module.exports = {
     this._matchPunc(')');
     const literal = this._typeSpecToRuntimeLiteral(spec);
     this.typedResult = this._typeOfMetadata(this._getTypeMetadata(spec));
+    // As in C, _CAST to a whole number drops the fraction instead of rounding it.
+    if (upper === '_CAST' && isInteger(this.typedResult?.name)) return `_coerceTypedValue(${literal}, _xTruncate(${value}))`;
     if (upper === '_CV') return `_xCv(${literal}, ${value})`;
     if (upper === '_CAST') return `_coerceTypedValue(${literal}, ${value})`;
     return `_serializeTypedValue(${isNumber ? `_coerceTypedValue(${literal}, ${value})` : value}, ${literal})`;
@@ -244,8 +262,9 @@ module.exports = {
     this._matchPunc(',');
     const right = this._parseExpr();
     this.typedResult = this._binaryType(leftType, this.exprType, '+');
+    if (this.typedResult?.name === 'u64') this.typedResult = this._numberType('u64');
     this._matchPunc(')');
-    return `(_qbCond(${test}) ? ${left} : ${right})`;
+    return `(_xIsTrue(${test}) ? ${left} : ${right})`;
   },
 
   /** VARSEG, VARPTR, SADD, VARPTR$ and _OFFSET of a variable. */
@@ -303,6 +322,21 @@ module.exports = {
     return { ...this._numberType(`${isUnsigned ? 'u' : 'i'}${bits}`, isConst), isResult: true };
   },
 
+  /** What `+`, `\\` or AND makes of _UNSIGNED _INTEGER64 is shown as _INTEGER64. */
+  _signedType(type) {
+    return type?.name === 'u64' && type.isResult ? { ...type, name: 'i64' } : type;
+  },
+
+  _signedCode(code, type) {
+    return this._signedType(type) === type ? code : `_qbWrap(${code}, 64, false)`;
+  },
+
+  /** An operand that meets an _UNSIGNED _INTEGER64 has no sign either: -1 is the largest number. */
+  _unsignedCode(code, type) {
+    const isPositive = !isInteger(type?.name) || type.name.startsWith('u') || (NUMBER_CODE.test(code) && !code.includes('-'));
+    return isPositive ? code : `_qbWrap(${code}, 64, true)`;
+  },
+
   /** Rounds or wraps the result of an operation to its type. */
   _wrapResult(code, type, op, left, right) {
     if (!type) return code;
@@ -310,6 +344,7 @@ module.exports = {
     // QB64 keeps the full value of an expression of constants.
     // So does a literal with a fraction, which is a double in its C++ code.
     if (name === 'f32') return isConst || type.isWide ? code : `Math.fround(${code})`;
+    if (name === 'u64' && op === 'bits') return `_qbWrap(${code}, 64, true)`;
     if (name === 'i64' || name === 'u64') {
       return '+-*'.includes(op) ? `_qbInteger64(${left}, ${right}, "${op}", ${name === 'u64'})` : code;
     }
@@ -321,6 +356,7 @@ module.exports = {
 
   _negate(code, type) {
     if (type?.name === 'u32') return `(-${code} >>> 0)`;
+    if (type?.name === 'u64') return `_qbInteger64(0, ${code}, "-", true)`;
     return `(-${code})`;
   },
 
@@ -338,6 +374,7 @@ module.exports = {
     if (!this._isNumberType(leftType) || !this._isNumberType(rightType)) return [left, right];
     const sides = [[left, leftType], [right, rightType]];
     const names = [leftType.name, rightType.name];
+    if (names.includes('u64') && names.every(isInteger)) return sides.map(([code, type]) => this._unsignedCode(code, type));
 
     if (names.includes('f32')) {
       return sides.map(([code, type]) => {

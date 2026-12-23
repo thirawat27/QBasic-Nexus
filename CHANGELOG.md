@@ -2,6 +2,30 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [Unreleased]
+
+### ✨ New Features
+
+- **`_ARRAYCOPY`** copies a whole array or a part of it, also within one array.
+- **`ON ERROR GOTO _NEWHANDLER label` and `ON ERROR GOTO _LASTHANDLER`** remember the error handler and go back to it.
+- **The built-in transpiler is also compared with the real QB64-PE 4.8.1**, not only with QB64 2.1.
+
+### 🐛 Bug Fixes
+
+- **`_STR_CRLF`, `_STR_LF` and `_CHR_LF` work.** They broke the whole program.
+- **`_IIF`, `_ANDALSO`, `_ORELSE` and `_NEGATE` round their condition** to a whole number, so `.4` is false.
+- **`_TOSTR$` prints numbers as QB64-PE does**: `0.5`, `1D-05`, and the digits that were asked for.
+- **`_CAST` to a whole number drops the fraction** instead of rounding it.
+- **`_UNSIGNED _INTEGER64` compares, divides and prints as in QB64-PE**, and `_SHL`, `_SHR`, `_SETBIT`, `_RESETBIT` and `_TOGGLEBIT` return it. `_MIN`, `_MAX` and `_CLAMP` keep 64-bit numbers exact, and `_CLAMP` takes its limits in any order.
+- **`_FILES$` lists folders too**, `_CWD$`, `_STARTDIR$` and `_FULLPATH$` end a folder with a separator, and `_DIR$` returns the folders of the user in Node.js programs.
+- **`_FILEDATETIME$` gives month-day-year**, and missing files and folders raise the errors of QB64-PE.
+- **`_BASE64DECODE$`, `_ENCODEURL$` and `_DECODEURL$`** treat unusual text as QB64-PE does.
+- **`_SAVEIMAGE` to PNG and BMP keeps the colours and alpha values** in Node.js programs, and the Retro CRT writes real BMP files.
+- **`_MEMSOUND` and `_SNDLEN` are right for sounds of `_SNDNEW`**, and `_UPRINTWIDTH`, `_UFONTHEIGHT`, `_ULINESPACING` and `_UCHARPOS` use the font that they are given.
+- **An invalid handle is error 258 in the Retro CRT.** `ERR` was 0.
+- **Names that begin with a single underscore are reported**, as QB64 does not compile them. A misspelled `_KEYWORD` was taken for a variable.
+- **`$ASSERTS` and `_ASSERT` no longer get the "QB64-PE only" warning**, and newer QB64-PE words such as `_FILES$` and `_HSB32` do.
+
 ## [2.0.4] - 2026-12-23
 
 ### ✨ New Features

@@ -578,6 +578,7 @@ class TrampolineBuilder {
           kind: 'onError',
           line: statement.line,
           mode: statement.mode,
+          keepsLast: statement.keepsLast,
           target: statement.target || null,
           targetType: statement.targetType || null,
           nextState,
@@ -1120,8 +1121,9 @@ module.exports = {
 
     const prelude = [];
     const exprStart = this.output.length;
-    const selectorExpression = this._parseExpr();
-    const selectorType = this.exprType;
+    const selectorCode = this._parseExpr();
+    const selectorExpression = this._signedCode(selectorCode, this.exprType);
+    const selectorType = this._signedType(this.exprType);
     appendNodes(prelude, this._consumeCapturedRawNodes(exprStart));
 
     const selectorVar = `_select_${((this._astTempId = (this._astTempId || 0) + 1))}`;
@@ -1296,6 +1298,7 @@ module.exports = {
     if (!id) return null;
 
     const name = id.value;
+    this._checkNewName(name);
     const storageName = this._resolveStorageName(name);
     const args = [];
     const argStorageNames = [];
@@ -1592,12 +1595,21 @@ module.exports = {
   _parseAstOnError() {
     const location = this._astLoc();
     if (this._matchKw('GOTO')) {
-      const target = this._consumeToken();
+      let target = this._consumeToken();
+      const word = String(target?.value || '').toUpperCase();
+      if (word === '_LASTHANDLER') {
+        if (!this._isStmtEnd()) this._recordError('Expected the end of the statement after _LASTHANDLER');
+        return { kind: 'OnError', mode: 'LAST', code: [], containsJump: false, ...location };
+      }
+      const keepsLast = word === '_NEWHANDLER';
+      if (keepsLast) target = this._consumeToken();
       const targetValue = String(target?.value || '0');
+      if (keepsLast && targetValue === '0') this._recordError('Expected a label after _NEWHANDLER');
 
       return {
         kind: 'OnError',
         mode: 'GOTO',
+        keepsLast,
         target: targetValue,
         targetType: target?.type || null,
         code: [
@@ -2573,6 +2585,7 @@ module.exports = {
     const declarationsIndex = this.output.length;
     this._emit('let _errorHandlerMode = "OFF";');
     this._emit('let _errorHandlerState = null;');
+    this._emit('const _errorHandlersBefore = [];');
     this._emit('let _handlingRuntimeError = false;');
     if (isNested) {
       this._generateNestedRunHooks(machine);
@@ -2659,9 +2672,14 @@ module.exports = {
   /** What an error in a SUB and ON TIMER ... GOSUB do in the module's code. */
   _generateNestedRunHooks(machine) {
     this._emit(`const _qbMainLabels = ${this._mainLabelStates(machine)};`);
-    this._emit('_qbSetErrorHandler = (label) => {');
+    this._emit('_qbSetErrorHandler = (label, keepsLast) => {');
+    this._emit('  if (keepsLast) _errorHandlersBefore.push([_errorHandlerMode, _errorHandlerState]);');
+    this._emit('  if (label === null) _errorHandlersBefore.length = 0;');
     this._emit('  _errorHandlerMode = label === null ? "OFF" : label === undefined ? "RESUME_NEXT" : "GOTO";');
     this._emit('  _errorHandlerState = label ? _qbMainLabels[label] : null;');
+    this._emit('};');
+    this._emit('_qbLastErrorHandler = () => {');
+    this._emit('  [_errorHandlerMode, _errorHandlerState] = _errorHandlersBefore.pop() || ["OFF", null];');
     this._emit('};');
     this._emit('_qbHandleError = async (error) => {');
     this._emit('  if (error?.isUnwind || _handlingRuntimeError || _errorHandlerMode === "OFF") throw error;');
@@ -2876,13 +2894,18 @@ module.exports = {
         if (state.target === '0') {
           this._emit('_errorHandlerMode = "OFF";');
           this._emit('_errorHandlerState = null;');
+          this._emit('_errorHandlersBefore.length = 0;');
           if (this.hasNestedRuns && !isNested) this._emit('_qbSetErrorHandler(null);');
         } else if (!machine.labelTargets.has(state.target) && this.mainLabels.has(state.target)) {
-          this._emit(`_qbSetErrorHandler(${JSON.stringify(state.target)});`);
+          this._emit(`_qbSetErrorHandler(${JSON.stringify(state.target)}, ${Boolean(state.keepsLast)});`);
         } else {
+          if (state.keepsLast) this._emit('_errorHandlersBefore.push([_errorHandlerMode, _errorHandlerState]);');
           this._emit('_errorHandlerMode = "GOTO";');
           this._emit(`_errorHandlerState = ${stateLiteral(resolveState(state.target))};`);
         }
+      } else if (state.mode === 'LAST') {
+        const last = '[_errorHandlerMode, _errorHandlerState] = _errorHandlersBefore.pop() || ["OFF", null];';
+        this._emit(this.hasNestedRuns && !isNested ? `if (_errorHandlersBefore.length === 0) _qbLastErrorHandler(); else ${last}` : last);
       } else if (state.mode === 'RESUME_NEXT') {
         this._emit('_errorHandlerMode = "RESUME_NEXT";');
         this._emit('_errorHandlerState = null;');

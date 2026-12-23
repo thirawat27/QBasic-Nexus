@@ -1103,8 +1103,8 @@
 
   const ERROR_NAMES = { 5: 'Illegal function call', 6: 'Overflow', 258: 'Invalid handle' };
   function runtimeFailure(code) {
-    const error = /** @type {Error & {code?: number}} */ (new Error(ERROR_NAMES[code] || `Error ${code}`));
-    error.code = code;
+    const error = /** @type {Error & {qbasicErrorCode?: number}} */ (new Error(ERROR_NAMES[code] || `Error ${code}`));
+    error.qbasicErrorCode = code;
     return error;
   }
 
@@ -2001,14 +2001,25 @@
     if (font !== undefined) statements.font(oldFont, handle);
   }
 
-  const _uprintWidth = (text, encoding) => statements.printwidth(decodeUnicode(text, encoding));
+  function _widthInFont(string, font) {
+    if (font === undefined) return statements.printwidth(string);
+    const oldFont = statements.getFont();
+    statements.fontheight(font);
+    statements.font(font);
+    const width = statements.printwidth(string);
+    statements.font(oldFont);
+    return width;
+  }
+
+  const _uprintWidth = (text, encoding, font) => _widthInFont(decodeUnicode(text, encoding), font);
 
   /** _UCHARPOS(text$, positions(), ...): how many characters, and where each one starts. */
-  function _ucharPos(text, positions, encoding) {
+  function _ucharPos(text, positions, encoding, font) {
     const string = decodeUnicode(text, encoding);
     if (Array.isArray(positions)) {
-      for (let i = 0; i <= string.length && i < positions.length; i++) {
-        positions[i] = statements.printwidth(string.slice(0, i));
+      const first = Number(Object.keys(positions)[0]) || 0;
+      for (let i = 0; i <= string.length && first + i < positions.length; i++) {
+        positions[first + i] = _widthInFont(string.slice(0, i), font);
       }
     }
     return string.length;
@@ -3114,6 +3125,10 @@
   }
 
   function _saveImage(name, handle) {
+    if (/\.bmp$/i.test(name)) {
+      setVfsFile(String(name), Array.from(qbScreen.toBmp(handle), (byte) => String.fromCharCode(byte)).join(''));
+      return;
+    }
     const type = /\.jpe?g$/i.test(name) ? 'image/jpeg' : 'image/png';
     const file = /\.\w+$/.test(name) ? String(name) : `${name}.png`;
     setVfsFile(file, atob(toCanvas(handle).toDataURL(type).split(',')[1]));
@@ -3286,6 +3301,8 @@
   function _sndLen(sid) {
     const audio = _getSoundHandle(sid);
     if (!audio) return 0;
+    const samples = audio.qbSamples;
+    if (samples) return samples.bytes.length / (samples.channels * samples.size * samples.rate);
     return Number.isFinite(audio.duration) ? audio.duration : 0;
   }
 
@@ -3396,7 +3413,7 @@
     const block = _createMemBlock(view, { byteLength: view.length, type: '_MEMSOUND' });
     const frame = samples ? samples.size * samples.channels : 0;
     return Object.assign(block, {
-      SIZE: view.length, ELEMENTSIZE: frame, OFFSET: 0, TYPE: samples?.size === 4 ? 260 : (samples?.size || 0) + 128,
+      SIZE: view.length, ELEMENTSIZE: frame, OFFSET: 0, TYPE: { 1: 1153, 2: 130, 4: 260 }[samples?.size] || 0,
       store: () => samples && (samples.isStale = true),
     });
   }
@@ -3825,8 +3842,8 @@
     getClipboardImage: () => -1,
     uprintwidth: _uprintWidth,
     ucharpos: _ucharPos,
-    ufontheight: () => statements.fontheight(),
-    ulinespacing: () => statements.fontheight(),
+    ufontheight: (font) => statements.fontheight(font),
+    ulinespacing: (font) => statements.fontheight(font),
 
     // Mouse
     mouseinput: _mouseInput,

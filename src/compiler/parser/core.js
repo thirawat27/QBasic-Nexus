@@ -270,8 +270,14 @@ module.exports = {
     return this.scopeStorageOverrides[this.scopeStorageOverrides.length - 1];
   },
 
+  /** A single underscore in front is for the names of QB64 itself. */
+  _checkNewName(name, kind = 'name') {
+    if (/^_[^_]/.test(name) && !/^_GL/i.test(name)) this._recordError(`Invalid ${kind} '${name}'`);
+  },
+
   /** OPTION _EXPLICIT and OPTION _EXPLICITARRAY: a name needs a DIM first. */
   _requireDeclared(name, isArray = false) {
+    if (!this._hasVar(name)) this._checkNewName(name, 'variable name');
     if (!(isArray ? this.isExplicitArray : this.isExplicit) || this._hasVar(name)) return;
     const typeName = this._defaultMetadataForName(name)?.typeName || 'STRING';
     this._recordError(`${isArray ? 'Array' : 'Variable'} '${name.replace(/[%&!#$~`]+$/, '')}' (${typeName}) not defined`);
@@ -3685,12 +3691,13 @@ function _qbSGN64(value) {
   return value > 0 ? 1 : value < 0 ? -1 : 0;
 }
 
+/** The processor counts a shift within 64 bits: 65 places are 1. */
 function _qbShift(value, count) {
-  return _qbWrap(BigInt(_qbBankersRound(value)) << BigInt(_qbBankersRound(count)), 64, false);
+  return _qbWrap(BigInt(_qbBankersRound(value)) << (BigInt(_qbBankersRound(count)) & 63n), 64, true);
 }
 
 function _qbShiftRight(value, count) {
-  return _qbWrap(BigInt.asUintN(64, BigInt(_qbBankersRound(value))) >> BigInt(_qbBankersRound(count)), 64, false);
+  return _qbWrap(BigInt.asUintN(64, BigInt(_qbBankersRound(value))) >> (BigInt(_qbBankersRound(count)) & 63n), 64, true);
 }
 function _cdbl(value) {
   return _qbNumber(value);
@@ -3858,6 +3865,7 @@ let _qbLastYield = Date.now();
 let _qbOnYield = null;
 // What a SUB needs from the module: its error handler and its GOSUB labels.
 let _qbSetErrorHandler = () => {};
+let _qbLastErrorHandler = () => {};
 let _qbHandleError = async (error) => { throw error; };
 let _qbRunGosub = async () => {};
 function _qbShouldYield() {
@@ -4212,14 +4220,20 @@ function _environcount() {
 
 // _files$ - get file list
 function _files$(spec) {
-  return _dir$(spec);
+  if (spec !== undefined) _filesLeft = _listEntries(String(spec));
+  if (!_filesLeft) throw _qbMakeRuntimeError(5, undefined, _currentSourceLine);
+  if (_filesLeft.length > 0) return _filesLeft.shift();
+  _filesLeft = null;
+  return '';
 }
 
 // _fullpath$ - get full path
-function _fullpath$(path) {
-  ${this.target === 'node'
-    ? 'return _nodePath.resolve(path);'
-    : 'return path;'}
+async function _fullpath$(name) {
+  const path = _normalizeBasicPath(name);
+  if (!path) return '';
+  if (_fileStore.isFolder(path)) return _folderPath(path);
+  if (!(await _fileexists(name))) throw _qbMakeRuntimeError(76, undefined, _currentSourceLine);
+  return path;
 }
 
 // _capslock - get caps lock state (stub)

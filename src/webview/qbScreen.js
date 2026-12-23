@@ -2393,12 +2393,34 @@
       const bytes = new Uint8ClampedArray(width * height * 4);
       for (let i = 0; i < out.length; i++) {
         const value = out[i];
-        bytes[i * 4] = value >>> 16;
-        bytes[i * 4 + 1] = value >>> 8;
-        bytes[i * 4 + 2] = value;
+        bytes[i * 4] = (value >>> 16) & 255;
+        bytes[i * 4 + 1] = (value >>> 8) & 255;
+        bytes[i * 4 + 2] = value & 255;
         bytes[i * 4 + 3] = value >>> 24;
       }
       return { width, height, bytes };
+    }
+
+    /** The image as a BMP file of 32 bits, which keeps the alpha values. */
+    function toBmp(handle) {
+      const { width, height, bytes } = toBytes(handle);
+      const start = 122;
+      const out = new Uint8Array(start + width * height * 4);
+      const view = new DataView(out.buffer);
+      out.set([66, 77]);
+      const head = [[2, out.length], [10, start], [14, 108], [18, width], [22, height], [30, 3]];
+      const masks = [[54, 0xff0000], [58, 0xff00], [62, 0xff], [66, 0xff000000], [70, 0x73524742]];
+      for (const [offset, value] of [...head, ...masks]) view.setUint32(offset, value, true);
+      view.setUint16(26, 1, true);
+      view.setUint16(28, 32, true);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const from = (y * width + x) * 4;
+          const to = start + ((height - 1 - y) * width + x) * 4;
+          out.set([bytes[from + 2], bytes[from + 1], bytes[from], bytes[from + 3]], to);
+        }
+      }
+      return out;
     }
 
     /** A new program starts with an empty SCREEN 0. */
@@ -2495,6 +2517,7 @@
       reset,
       sizeInPixels,
       toBytes,
+      toBmp,
       /** The surface that the monitor shows. */
       get shown() {
         return shown;

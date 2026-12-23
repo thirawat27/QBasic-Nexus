@@ -46,6 +46,7 @@ _parseDim(options = {}) {
       if (!id) break;
 
       const name = id.value;
+      this._checkNewName(name, 'variable name');
       const isKnownArray = this._hasVar(name) && this._getVarMetadata(name)?.kind === 'array';
       this._addVar(name);
       const storageName = this._resolveStorageName(name);
@@ -95,6 +96,7 @@ _parseConst() {
     do {
       const id = this._consume(TokenType.IDENTIFIER);
       if (!id) return;
+      this._checkNewName(id.value);
 
       this._consumeOp('=');
       const val = this._parseExpr();
@@ -225,6 +227,49 @@ _parseErase() {
           : '';
       this._emit(`${storageName} = _eraseArray(${storageName}${initial});`);
     } while (this._matchPunc(','));
+  },
+
+  /** `_ARRAYCOPY a(1 TO 3) TO b(5)`; empty parentheses stand for the whole array. */
+  _parseArrayCopy() {
+    const parseArray = (isSource) => {
+      const id = this._consume(TokenType.IDENTIFIER);
+      let code = id ? this._resolveStorageName(id.value) : '[]';
+      let type = this._getVarMetadata(id?.value)?.element;
+      while (this._matchPunc('.')) {
+        const field = String(this._consumeNameToken()?.value || '');
+        code += `.${field}`;
+        type = this.typeDefinitions.get(String(type?.typeName || '').toUpperCase())?.[field.toUpperCase()]?.element;
+      }
+      if (!this._matchPunc('(')) {
+        this._recordError(`_ARRAYCOPY ${isSource ? 'source' : 'destination'} must be an array.`);
+        this._skipToEndOfLine();
+        return null;
+      }
+      const places = [];
+      while (!this._matchPunc(')') && !this._isStmtEnd()) {
+        const first = this._parseExpr();
+        if (isSource && !this._matchKw('TO')) this._recordError('_ARRAYCOPY source dimension requires lower TO upper.');
+        places.push(isSource ? `[${first}, ${this._parseExpr()}]` : first);
+        if (!this._matchPunc(',')) {
+          this._matchPunc(')');
+          break;
+        }
+      }
+      return { code, type, places: places.length > 0 ? `[${places.join(', ')}]` : 'null' };
+    };
+    const source = parseArray(true);
+    if (!source) return;
+    if (!this._matchKw('TO')) this._recordError('Expected TO between _ARRAYCOPY source and destination.');
+    const target = parseArray(false);
+    if (!target) return;
+    if (source.type && target.type) {
+      if (source.type.kind === 'type') {
+        this._recordError('_ARRAYCOPY supports only arrays of numbers or STRING.');
+      } else if (['kind', 'typeName', 'length'].some((key) => source.type[key] !== target.type[key])) {
+        this._recordError('_ARRAYCOPY requires arrays with the same element type.');
+      }
+    }
+    this._emit(`_xArrayCopy(${source.code}, ${source.places}, ${target.code}, ${target.places});`);
   },
 
   _parseOption() {

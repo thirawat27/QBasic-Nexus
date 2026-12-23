@@ -94,9 +94,29 @@ function _xStrICmp(left, right) {
   return _xStrCmp(_xLcase(left), _xLcase(right));
 }
 function _xToStr(value, type, digits) {
-  if (digits === undefined) return _qbNumberText(value, type);
-  const size = Math.max(1, Math.min(17, _qbBankersRound(digits)));
-  return _qbNumberText(Number(_qbNumber(value).toPrecision(size)), 'f64').replace('D', 'E');
+  if (typeof value === 'bigint' || type[0] !== 'f') return String(value);
+  const most = type === 'f32' ? 7 : 16;
+  const size = digits === undefined ? most : Math.max(1, Math.min(most, _qbBankersRound(digits)));
+  const number = _qbNumber(value);
+  if (!number || !Number.isFinite(number)) return _qbNumberText(number, type);
+  // As printf does it: half a digit goes to the even one, and 1E-05 is the first exponent.
+  let [text, power] = Math.abs(number).toExponential(size - 1).split('e');
+  const exact = Math.abs(number).toExponential(60).replace(/[.]|e.*/g, '');
+  if (/^50*$/.test(exact.slice(size)) && Number(exact[size - 1]) % 2 === 0) {
+    text = exact[0] + '.' + exact.slice(1, size);
+    power = Math.abs(number).toExponential(60).split('e')[1];
+  }
+  const exponent = Number(power);
+  const all = text.replace('.', '').replace(/0+$/, '');
+  const sign = number < 0 ? '-' : '';
+  if (exponent < -4 || exponent >= size) {
+    const letter = type === 'f32' ? 'E' : type === 'fx' ? 'F' : 'D';
+    return sign + all[0] + (all.length > 1 ? '.' + all.slice(1) : '') +
+      letter + (exponent < 0 ? '-' : '+') + String(Math.abs(exponent)).padStart(2, '0');
+  }
+  if (exponent < 0) return sign + '0.' + '0'.repeat(-exponent - 1) + all;
+  const rest = all.slice(exponent + 1);
+  return sign + all.slice(0, exponent + 1).padEnd(exponent + 1, '0') + (rest ? '.' + rest : '');
 }
 
 //# midAssign
@@ -112,6 +132,43 @@ function _midAssign(target, start, length, replacement) {
   size = Math.min(size, text.length - from);
   if (from >= text.length || size <= 0) return text;
   return text.slice(0, from) + replacement.slice(0, size) + text.slice(from + size);
+}
+
+//# truth
+/** A condition of _ANDALSO, _ORELSE, _NEGATE and _IIF is a whole number: .4 is false. */
+function _xIsTrue(value) {
+  return Number(_qbBankersRound(value)) !== 0;
+}
+
+//# truncate
+function _xTruncate(value) {
+  return typeof value === 'bigint' ? value : Math.trunc(_qbNumber(value));
+}
+
+//# arrayCopy
+/** _ARRAYCOPY: nothing is copied when an element is missing on either side. */
+function _xArrayCopy(source, ranges, target, starts) {
+  const from = _arrayBounds(source);
+  const to = _arrayBounds(target);
+  if (!from || !to || from.length !== to.length) _xFail(9);
+  const low = from.map((bound, i) => (ranges ? _qbBankersRound(ranges[i][0]) : bound.lower));
+  const high = from.map((bound, i) => (ranges ? _qbBankersRound(ranges[i][1]) : bound.upper));
+  const start = low.map((index, i) => (starts ? _qbBankersRound(starts[i]) : index));
+  low.forEach((first, i) => {
+    const last = high[i];
+    if (last < first || first < from[i].lower || last > from[i].upper) _xFail(9);
+    if (start[i] < to[i].lower || start[i] + last - first > to[i].upper) _xFail(9);
+  });
+  const read = (items, depth) => {
+    const part = [];
+    for (let i = low[depth]; i <= high[depth]; i++) part.push(depth + 1 < low.length ? read(items[i], depth + 1) : items[i]);
+    return part;
+  };
+  const write = (items, part, depth) => part.forEach((value, i) => {
+    if (depth + 1 < low.length) write(items[start[depth] + i], value, depth + 1);
+    else items[start[depth] + i] = value;
+  });
+  write(target, read(source, 0), 0);
 }
 
 //# math
@@ -156,15 +213,15 @@ function _xReadBit(value, bit) {
 }
 function _xSetBit(value, bit) {
   const [bits, mask] = _xBit(value, bit);
-  return _qbPlainInteger(bits | mask);
+  return _qbWrap(bits | mask, 64, true);
 }
 function _xResetBit(value, bit) {
   const [bits, mask] = _xBit(value, bit);
-  return _qbPlainInteger(bits & ~mask);
+  return _qbWrap(bits & ~mask, 64, true);
 }
 function _xToggleBit(value, bit) {
   const [bits, mask] = _xBit(value, bit);
-  return _qbPlainInteger(bits ^ mask);
+  return _qbWrap(bits ^ mask, 64, true);
 }
 function _xRotate(value, count, size, isLeft) {
   const width = BigInt(size);
@@ -180,7 +237,7 @@ function _xMax(left, right) {
   return left > right ? left : right;
 }
 function _xClamp(value, low, high) {
-  return _xMin(_xMax(value, low), high);
+  return _xMin(_xMax(value, _xMin(low, high)), _xMax(low, high));
 }
 
 //# now
@@ -244,9 +301,9 @@ function _xTimer(accuracy) {
   if (step <= 0) _xFail(5);
   return Math.round(seconds / step) * step;
 }
-const _xStartTime = Date.now();
+const _xStartTime = performance.now();
 function _xUptime() {
-  return (Date.now() - _xStartTime) / 1000;
+  return (performance.now() - _xStartTime) / 1000;
 }
 
 //# types
@@ -347,17 +404,14 @@ function _xToBase64(data) {
   return btoa(data);
 }
 function _xFromBase64(text) {
-  try {
-    return atob(text);
-  } catch {
-    return _xFail(5);
-  }
+  // Text that is not complete gives nothing.
+  return /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(text) ? atob(text) : '';
 }
 function _xToUrl(text) {
-  return text.replace(/[^A-Za-z0-9\-_.~]/g, (char) => '%' + char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+  return text.replace(/[^A-Za-z0-9\-_.~#/:?]/g, (char) => '%' + char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
 }
 function _xFromUrl(text) {
-  return text.replace(/\+/g, ' ').replace(/%([0-9A-F]{2})/gi, (_match, hex) => String.fromCharCode(parseInt(hex, 16)));
+  return text.replace(/%([^]{0,2})/g, (_match, hex) => String.fromCharCode(parseInt(hex, 16) || 0));
 }
 async function _xPipe(data, stream) {
   const piped = new Blob([_binaryStringToBytes(data)]).stream().pipeThrough(stream);
@@ -393,7 +447,7 @@ function _xHsb(hue, saturation, brightness, alpha = 100) {
     const k = (n + h) % 6;
     return Math.round((b - b * s * Math.max(0, Math.min(k, 4 - k, 1))) * 255);
   };
-  return ((Math.round(part(alpha, 100) * 2.55) << 24) | (channel(5) << 16) | (channel(3) << 8) | channel(1)) >>> 0;
+  return ((Math.round((part(alpha, 100) / 100) * 255) << 24) | (channel(5) << 16) | (channel(3) << 8) | channel(1)) >>> 0;
 }
 function _xToHsb(color) {
   const value = Number(_qbBankersRound(color)) >>> 0;
@@ -597,7 +651,9 @@ async function _xReadWholeFile(name) {
 }
 async function _xWriteWholeFile(name, text) {
   if (!String(name).trim()) _xFail(64);
-  _fileStore.write(_normalizeBasicPath(name), String(text));
+  const path = _normalizeBasicPath(name);
+  if (!(_fileStore.takesFiles ?? _fileStore.isFolder)(_fileStore.parent(path))) _xFail(76);
+  _fileStore.write(path, String(text));
 }
 async function _xFileLength(name) {
   return (await _xReadWholeFile(name)).length;
@@ -613,10 +669,10 @@ async function _xFileAttributes(name) {
   return 32 + (stat && !(stat.mode & 128) ? 1 : 0);
 }
 async function _xFileTime(name) {
-  if (!(await _fileexists(name)) && !_direxists(name)) return '';
+  if (!(await _fileexists(name)) && !_direxists(name)) _xFail(53);
   const time = _xFileStat(name)?.mtime || new Date();
   const two = (value) => String(value).padStart(2, '0');
-  return time.getFullYear() + '-' + two(time.getMonth() + 1) + '-' + two(time.getDate()) + ' ' +
+  return two(time.getMonth() + 1) + '-' + two(time.getDate()) + '-' + time.getFullYear() + ' ' +
     two(time.getHours()) + ':' + two(time.getMinutes()) + ':' + two(time.getSeconds());
 }
 /** BSAVE and BLOAD: a header of 7 bytes, then the bytes of the memory. */
@@ -661,9 +717,50 @@ function _xTitle() {
   return typeof document === 'undefined' ? String(_xTitleText) : document.title;
 }
 
+//# charPositions
+/** _UCHARPOS where every character is 8 pixels wide. */
+function _xCharPositions(text, positions) {
+  const first = Array.isArray(positions) ? _arrayBounds(positions)?.[0] : null;
+  for (let i = 0; first && i <= text.length && first.lower + i <= first.upper; i++) positions[first.lower + i] = i * 8;
+  return text.length;
+}
+
+//# statusCode
+/** _STATUSCODE is for a connection of _OPENCLIENT("HTTP:..."), and there is none here. */
+function _xStatusCode() {
+  return _xFail(52);
+}
+
+//# knownFolder
+/** _DIR$: a folder of the user; the desktop for a name that is not known. */
+function _xKnownFolder(name) {
+  if (typeof process === 'undefined' || !process.env) return _startdir$();
+  const { env } = process;
+  const home = env.USERPROFILE || env.HOME || _startdir$();
+  const inHome = (folder) => [env.OneDrive || home, home].map((base) => _nodePath.join(base, folder)).find((path) => _fileStore.isFolder(path));
+  const found = [
+    [/^(TEXT|(MY )?DOCUMENTS?)$/, () => inHome('Documents')],
+    [/^(SOUNDS?|AUDIO|(MY )?MUSIC)$/, () => inHome('Music')],
+    [/^((MY )?PICTURES?|IMAGES?|PHOTOS?|DCIM|CAMERA( ROLL)?)$/, () => inHome('Pictures')],
+    [/^(MOVIES?|(MY )?VIDEOS?)$/, () => inHome('Videos')],
+    [/^DOWNLOADS?$/, () => inHome('Downloads')],
+    [/^(APPDATA|APPLICATION DATA|PROGRAM DATA|DATA)$/, () => env.APPDATA],
+    [/^(LOCALAPPDATA|LOCAL (APPLICATION |PROGRAM )?DATA)$/, () => env.LOCALAPPDATA],
+    [/^PROGRAM ?FILES$/, () => env.ProgramFiles],
+    [/^PROGRAM ?FILES ?(\(X86\)|X86|86)$/, () => env['ProgramFiles(x86)']],
+    [/^(TE?MP|TEMP FILES)$/, () => env.TEMP || env.TMPDIR || '/tmp'],
+    [/^(HOME|USER|PROFILE|USER ?PROFILE)$/, () => home],
+    [/^(PROGRAMDATA|COMMON PROGRAM DATA)$/, () => env.ProgramData],
+    [/^FONTS?$/, () => env.SystemRoot && _nodePath.join(env.SystemRoot, 'Fonts')],
+  ].find(([names]) => names.test(String(name).toUpperCase()))?.[1]();
+  return _folderPath(found || inHome('Desktop') || home);
+}
+
 //# compileTime
 function _xCompileTime() {
-  return [_xDate(), _xTime()];
+  const now = _xNow();
+  const month = 'JanFebMarAprMayJunJulAugSepOctNovDec'.substr(now.getMonth() * 3, 3);
+  return [month + ' ' + String(now.getDate()).padStart(2) + ' ' + now.getFullYear(), _xTime()];
 }
 
 //# command
@@ -817,15 +914,15 @@ async function _xInputBox(title, message, value) {
 }
 async function _xOpenFileDialog(title, path) {
   const name = await _xInputBox(title || 'Open file', 'File name', path);
-  return (await _fileexists(name)) ? _fullpath$(name) : '';
+  return (await _fileexists(name)) ? _normalizeBasicPath(name) : '';
 }
 async function _xSaveFileDialog(title, path) {
   const name = await _xInputBox(title || 'Save file', 'File name', path);
-  return name ? _fullpath$(name) : '';
+  return _normalizeBasicPath(name);
 }
 async function _xSelectFolderDialog(title, path) {
   const name = await _xInputBox(title || 'Select folder', 'Folder name', path ?? _cwd$());
-  return _direxists(name) ? _fullpath$(name) : '';
+  return _direxists(name) ? _normalizeBasicPath(name) : '';
 }
 async function _xColorDialog(title, color) {
   const start = (Number(color ?? 0) & 0xFFFFFF).toString(16).toUpperCase().padStart(6, '0');
@@ -1042,31 +1139,12 @@ function _xCrc(bytes) {
 
 /** PNG, or BMP when the name says so. */
 function _xSavePicture(screen, name, handle) {
-  const { width, height, bytes } = screen.toBytes(handle);
   const file = String(name);
   if (/\.bmp$/i.test(file)) {
-    const stride = (width * 3 + 3) & ~3;
-    const out = Buffer.alloc(54 + stride * height);
-    out.write('BM');
-    out.writeUInt32LE(out.length, 2);
-    out.writeUInt32LE(54, 10);
-    out.writeUInt32LE(40, 14);
-    out.writeInt32LE(width, 18);
-    out.writeInt32LE(height, 22);
-    out.writeUInt16LE(1, 26);
-    out.writeUInt16LE(24, 28);
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const from = (y * width + x) * 4;
-        const to = 54 + (height - 1 - y) * stride + x * 3;
-        out[to] = bytes[from + 2];
-        out[to + 1] = bytes[from + 1];
-        out[to + 2] = bytes[from];
-      }
-    }
-    _nodeFs.writeFileSync(file, out);
+    _nodeFs.writeFileSync(file, screen.toBmp(handle));
     return;
   }
+  const { width, height, bytes } = screen.toBytes(handle);
   const rows = Buffer.alloc((width * 4 + 1) * height);
   for (let y = 0; y < height; y++) {
     rows.set(bytes.subarray(y * width * 4, (y + 1) * width * 4), y * (width * 4 + 1) + 1);
@@ -1109,6 +1187,7 @@ function _xReadBmp(data) {
   const depth = data.readUInt16LE(28);
   if (![1, 4, 8, 24, 32].includes(depth) || ![0, 3].includes(data.readUInt32LE(30))) return null;
   const palette = 14 + data.readUInt32LE(14);
+  const hasAlpha = depth === 32 && palette >= 70 && data.readUInt32LE(66) !== 0;
   const stride = ((width * depth + 31) >> 5) * 4;
   const bytes = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
@@ -1116,7 +1195,7 @@ function _xReadBmp(data) {
     for (let x = 0; x < width; x++) {
       const index = depth > 8 ? 0 : (data[row + ((x * depth) >> 3)] >> (8 - depth - ((x * depth) & 7))) & (2 ** depth - 1);
       const from = depth > 8 ? row + (x * depth) / 8 : palette + index * 4;
-      bytes.set([data[from + 2], data[from + 1], data[from], 255], (y * width + x) * 4);
+      bytes.set([data[from + 2], data[from + 1], data[from], hasAlpha ? data[from + 3] : 255], (y * width + x) * 4);
     }
   }
   return { width, height, bytes };

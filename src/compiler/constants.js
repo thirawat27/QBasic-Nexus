@@ -180,7 +180,7 @@ const KEYWORDS = new Set([
     '_ANDALSO', '_ORELSE', '_NEGATE', '_DEFINE', '_PRESERVE', '_ASSERT', '_LOGTRACE', '_LOGINFO', '_LOGWARN', '_LOGERROR', '_NOTIFYPOPUP', '_MESSAGEBOX', '_WRITEFILE', '_EMBEDDATA',
     '_BLINK', '_CONTROLCHR', '_MAPUNICODE', '_PRINTIMAGE', '_SCREENCLICK', '_ALLOWFULLSCREEN', '_CLIPBOARDIMAGE', '_FPS', '_ECHO', '_BLEND', '_DONTBLEND', '_MAPTRIANGLE', '_DEPTHBUFFER',
     '_DISPLAYORDER', '_GLRENDER', '_PRINTMODE', '_SNDPLAYCOPY', '_SNDLIMIT', '_SNDRAWBATCH', '_SNDCOPY', '_SNDPAUSED', '_SNDNEW', '_CONSOLEFONT', '_CONSOLECURSOR', '_WINDOWSIZELIMIT',
-    '_SAVEIMAGE', '_UPRINTSTRING', '_MOUSECURSOR', '_WAVE', '_MIDISOUNDBANK', '_MEMELEMENT', '_CAST', '_IIF', '_TOSTR$', '_ROL', '_ROR', '_FREETIMER', '_SMOOTH', '_MIDDLE', 'STICK', 'LPOS',
+    '_SAVEIMAGE', '_UPRINTSTRING', '_MOUSECURSOR', '_WAVE', '_MIDISOUNDBANK', '_MEMELEMENT', '_CAST', '_IIF', '_ARRAYCOPY', '_TOSTR$', '_ROL', '_ROR', '_FREETIMER', '_SMOOTH', '_MIDDLE', 'STICK', 'LPOS',
 ]);
 
 // ============================================================================
@@ -308,7 +308,7 @@ const BUILTIN_FUNCS = Object.freeze({
     '_FILEEXISTS': '_fileexists',
     '_DIREXISTS': '_direxists',
     'DIR$': '_dir$',
-    '_DIR$': '_dir$',
+    '_DIR$': '_xKnownFolder',
     '_CWD$': '_cwd$',
     '_STARTDIR$': '_startdir$',
     '_OS$': '(() => "[WINDOWS][64BIT]")',
@@ -556,7 +556,7 @@ const BUILTIN_FUNCS = Object.freeze({
     '_ERRORLINE': '(() => _lastErrorLine)',
     '_INCLERRORLINE': '(() => 0)',
     '_INCLERRORFILE$': '(() => "")',
-    '_COMPILERVERSION$': '(() => "4.8.1")',
+    '_COMPILERVERSION$': '(() => "QB64-PE v4.8.1")',
     '_COMPILEDATE$': '(() => _xCompileTime()[0])',
     '_COMPILETIME$': '(() => _xCompileTime()[1])',
     '_TITLE$': '_xTitle',
@@ -609,10 +609,10 @@ const BUILTIN_FUNCS = Object.freeze({
     '_SNDNEW': '(_runtime.sndnew || (() => 0))',
     '_MEMSOUND': '(_runtime.memsound || (() => _memnew(0)))',
     'PLAY': '(_runtime.playCount || (() => 0))',
-    '_UFONTHEIGHT': '(_runtime.ufontheight || (() => 16))',
-    '_ULINESPACING': '(_runtime.ulinespacing || (() => 16))',
-    '_UCHARPOS': '(_runtime.ucharpos || (() => 0))',
-    '_STATUSCODE': '(_runtime.statuscode || (() => 0))',
+    '_UFONTHEIGHT': '(_runtime.ufontheight || _FONTHEIGHT)',
+    '_ULINESPACING': '(_runtime.ulinespacing || _FONTHEIGHT)',
+    '_UCHARPOS': '(_runtime.ucharpos || _xCharPositions)',
+    '_STATUSCODE': '_xStatusCode',
     '_DESKTOPREFRESHRATE': '(_runtime.desktoprefreshrate || (() => 60))',
     '_SCALEDWIDTH': '(_runtime.scaledwidth || (() => 640))',
     '_SCALEDHEIGHT': '(_runtime.scaledheight || (() => 400))',
@@ -624,7 +624,7 @@ const BUILTIN_FUNCS = Object.freeze({
 const ASYNC_FUNCS = new Set([
     '_CLIPBOARD$', '_DEFLATE$', '_INFLATE$', '_MESSAGEBOX', '_INPUTBOX$', '_OPENFILEDIALOG$',
     '_SAVEFILEDIALOG$', '_SELECTFOLDERDIALOG$', '_COLORCHOOSERDIALOG', 'SHELL', '_SHELLHIDE',
-    '_LOADIMAGE', '_LOADFONT', '_SNDOPEN', '_FILEEXISTS', '_READFILE$', '_FILELEN', '_FILEDATETIME$', '_GETATTR'
+    '_LOADIMAGE', '_LOADFONT', '_SNDOPEN', '_FILEEXISTS', '_READFILE$', '_FILELEN', '_FILEDATETIME$', '_GETATTR', '_FULLPATH$'
 ]);
 
 module.exports = {

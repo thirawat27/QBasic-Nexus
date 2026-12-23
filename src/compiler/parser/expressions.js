@@ -186,7 +186,7 @@ _parseExpr() {
       const isAnd = this._matchKw('_ANDALSO');
       if (!isAnd && !this._matchKw('_ORELSE')) return left;
       const right = this._parseImp();
-      left = `((_qbCond(${left}) ${isAnd ? '&&' : '||'} _qbCond(${right})) ? -1 : 0)`;
+      left = `((_xIsTrue(${left}) ${isAnd ? '&&' : '||'} _xIsTrue(${right})) ? -1 : 0)`;
       this.exprType = this._numberType('i32');
     }
   },
@@ -236,7 +236,7 @@ _parseAnd() {
     if (this._matchKw('_NEGATE')) {
       const operand = this._parseNot();
       this.exprType = this._numberType('i32');
-      return `(_qbCond(${operand}) ? 0 : -1)`;
+      return `(_xIsTrue(${operand}) ? 0 : -1)`;
     }
     return this._matchKw('NOT') ? this._buildNot(this._parseNot()) : this._parseCompare();
   },
@@ -252,6 +252,8 @@ _parseAnd() {
   _buildNot(operand) {
     const type = this._binaryType(this.exprType, this.exprType, 'bits');
     this.exprType = type;
+    // NOT keeps the type of what it turns round.
+    if (type?.name === 'u64') this.exprType = this._numberType('u64');
     return this._wrapResult(`_qbNot(${operand})`, type, 'bits', operand, operand);
   },
 
@@ -295,6 +297,10 @@ _parseCompare() {
     const leftType = this.exprType;
     let right = this[parseRight]();
     const type = this._binaryType(leftType, this.exprType, op);
+    if (type?.name === 'u64' && (op === '\\' || op === 'MOD')) {
+      left = this._unsignedCode(left, leftType);
+      right = this._unsignedCode(right, this.exprType);
+    }
     // As in C, a whole number becomes a SINGLE before it meets one.
     if (type?.name === 'f32' && !type.isConst && !type.isWide && '+-*/'.includes(op)) {
       [left, right] = this._comparisonOperands(left, right, leftType, this.exprType);
@@ -489,7 +495,8 @@ _parsePrimaryCode() {
     const s = this._advance()
       .value.replace(/\\/g, '\\\\')
       .replace(/"/g, '\\"')
-      .replace(/\r/g, '\\r');
+      .replace(/\r/g, '\\r')
+      .replace(/\n/g, '\\n');
     return `"${s}"`;
   }
   if (this._matchPunc('(')) {

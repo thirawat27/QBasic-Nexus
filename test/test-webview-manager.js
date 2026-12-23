@@ -319,10 +319,11 @@ function assertEqualLists(actual, expected) {
 }
 
 /** Transpiles a program and runs it in the CRT runtime; returns what it printed. */
-async function runInCrt(source, setup = () => {}) {
+async function runInCrt(source, setup = () => {}, browser = {}) {
   const { runtime, sandbox } = loadCrtRuntime();
+  Object.assign(sandbox.window, browser);
   let printed = '';
-  Object.assign(sandbox, { setTimeout, clearTimeout, performance });
+  Object.assign(sandbox, { setTimeout, clearTimeout, performance, TextDecoder, Audio: class {} });
   runtime.print = (text, newline) => {
     printed += text + (newline ? '\n' : '');
   };
@@ -492,6 +493,75 @@ test('PRINT USING formats numbers and text like QB64', () => {
   for (const [format, values, expected] of cases) {
     assertEqualLists([format, runtime.printusing(format, ...values)], [format, expected]);
   }
+});
+
+test('Sounds of _SNDNEW have the memory that QB64-PE gives them', async () => {
+  // Output of QB64-PE 4.8.1.
+  const cases = { '100, 2, 16': ' 400  4  130 -1 \n', '100, 1, 8': ' 100  1  1153 -1 \n', '100, 1, 32': ' 400  4  260 -1 \n' };
+  const part = () => ({ connect() {}, gain: { value: 1, setValueAtTime() {} } });
+  class SoundCard {
+    sampleRate = 48000;
+    state = 'running';
+    createGain = part;
+    createDynamicsCompressor = part;
+    createStereoPanner = part;
+  }
+  for (const [sound, expected] of Object.entries(cases)) {
+    const code = `s& = _SNDNEW(${sound}): DIM m AS _MEM: m = _MEMSOUND(s&, 0)
+PRINT m.SIZE; m.ELEMENTSIZE; m.TYPE; _SNDLEN(s&) > 0`;
+    assertEqualLists([sound, await runInCrt(code, () => {}, { AudioContext: SoundCard })], [sound, expected]);
+  }
+});
+
+test('Folders, fonts and _FILES$ in the CRT work as in QB64-PE', async () => {
+  const code = `MKDIR "z": MKDIR "z/y": _WRITEFILE "z/b.dat", "1": _WRITEFILE "z/B2.txt", "22": _WRITEFILE "z/.hid", ""
+f$ = _FILES$("z/*"): GOSUB p
+f$ = _FILES$("z/*.*"): GOSUB p
+f$ = _FILES$("z/b*"): GOSUB p
+f$ = _FILES$("z"): GOSUB p
+f$ = _FILES$("nodir/"): GOSUB p
+PRINT RIGHT$(_CWD$, 1); " "; _FULLPATH$("z") = _CWD$ + "z/"; _FULLPATH$("z/b.dat") = _CWD$ + "z/b.dat"
+PRINT _UPRINTWIDTH("hello", 0, 16); _UPRINTWIDTH("hello", 8, 8); _UFONTHEIGHT(16); _UFONTHEIGHT(14); _ULINESPACING(16)
+PRINT "a"; _STR_CRLF; "b"; _CHR_QUOTE; "c"
+ON ERROR GOTO h
+PRINT _FULLPATH$("missing.txt")
+PRINT _FILEDATETIME$("missing.txt")
+PRINT _FILES$
+PRINT _STATUSCODE(0)
+PRINT _UFONTHEIGHT(0)
+END
+p: DO WHILE LEN(f$): PRINT f$; " ";: f$ = _FILES$: LOOP: PRINT "|": RETURN
+h: PRINT "error"; ERR: RESUME NEXT`;
+  assertEqualLists((await runInCrt(code)).replace(/\r/g, '').split('\n').slice(0, -1), [
+    './ ../ .hid b.dat B2.txt y/ |',
+    './ ../ .hid b.dat B2.txt |',
+    'b.dat B2.txt |',
+    './ ../ .hid b.dat B2.txt y/ |',
+    '|',
+    '/ -1 -1 ',
+    ' 40  40  16  14  16 ',
+    'a',
+    'b"c',
+    'error 76 ',
+    'error 53 ',
+    'error 5 ',
+    'error 52 ',
+    'error 258 ',
+  ]);
+});
+
+test('_SAVEIMAGE writes a BMP with the alpha values', async () => {
+  const { runtime, sandbox } = loadCrtRuntime();
+  Object.assign(sandbox, { setTimeout, clearTimeout, performance });
+  let printed = '';
+  runtime.print = (text) => (printed += text);
+  // Size, start of the pixels, bits, and the last row, which comes first: BGRA.
+  const code = `i& = _NEWIMAGE(2, 2, 32): _DEST i&: PSET (1, 1), _RGB32(255, 0, 0): PSET (0, 1), _RGBA32(1, 2, 3, 4): _DEST 0
+_SAVEIMAGE "a.bmp", i&: a$ = _READFILE$("a.bmp")
+PRINT LEFT$(a$, 2); LEN(a$); ASC(a$, 11); ASC(a$, 29);
+FOR i = 123 TO 130: PRINT ASC(a$, i);: NEXT`;
+  await vm.runInContext(new Transpiler().transpile(code, 'web'), sandbox);
+  assertEqualLists([printed.trim()], ['BM 138  122  32  0  0  0  4  0  0  255  255']);
 });
 
 test('PRINT USING shows the exponent of a DOUBLE with a D', async () => {

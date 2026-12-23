@@ -1,0 +1,501 @@
+' Programs and what QB64-PE 4.8.1 printed for them, in the form of qb64-results.txt.
+
+## logic
+DIM a AS LONG, b AS SINGLE
+a = 5: b = .5
+PRINT _NEGATE a; _NEGATE 0; _NEGATE b; _NEGATE (a = 5)
+PRINT a _ANDALSO 0; a _ANDALSO 3; 0 _ORELSE 0; 0 _ORELSE 7; b _ANDALSO b
+IF side(1) _ORELSE side(2) THEN PRINT "or"
+IF side(0) _ANDALSO side(3) THEN PRINT "bad" ELSE PRINT "and"
+PRINT _IIF(a > 3, "big", "small"); _IIF(a < 3, 1, 2.5); _IIF(0, 1, 2)
+PRINT _IIF(a > 3, side(8), side(9))
+FUNCTION side (n)
+PRINT "side"; n;
+side = n
+END FUNCTION
+SYSTEM
+=> " 0 -1 -1  0 \n 0 -1  0 -1  0 \nside 1 or\nside 0 and\nbig 2.5  2 \nside 8  8 \n"
+
+## minmax
+DIM a AS LONG, b AS SINGLE, c AS _INTEGER64, d AS DOUBLE
+a = 5: b = 2.5: c = 9007199254740993: d = .1
+PRINT _MIN(a, b); _MAX(a, b); _MIN(3, 7); _MAX(3, 7); _MAX(c, 1); _MIN(c, c + 1); _MIN(d, .2)
+PRINT _CLAMP(a, 1, 3); _CLAMP(a, 6, 9); _CLAMP(b, 1, 3); _CLAMP(-1.5, 0, 1)
+PRINT _MIN(-1, -2); _MAX(1.5, 1)
+SYSTEM
+=> " 2.5  5  3  7  9007199254740993  9007199254740993  .1 \n 3  6  2.5  0 \n-2  1.5 \n"
+
+## rol
+DIM a AS _UNSIGNED _BYTE, b AS INTEGER, c AS _UNSIGNED LONG, d AS _INTEGER64, e AS _BYTE
+a = &H81: b = &H8001: c = &H80000001~&: d = 1: e = &H81
+PRINT _ROL(a, 1); _ROR(a, 1); _ROL(b, 1); _ROR(b, 1); _ROL(c, 4); _ROR(c, 4); _ROR(d, 1); _ROL(e, 1); _ROL(a, 9)
+SYSTEM
+=> " 3  192  3  49152  24  402653184  9223372036854775808  3  3 \n"
+
+## tostr
+DIM a AS LONG, b AS SINGLE, c AS DOUBLE, d AS _INTEGER64, e AS _UNSIGNED _INTEGER64, f AS _FLOAT
+a = -5: b = 1 / 3: c = 1 / 3: d = 9007199254740993: e = -1: f = .5
+PRINT _TOSTR$(a); "|"; _TOSTR$(b); "|"; _TOSTR$(c); "|"; _TOSTR$(d); "|"; _TOSTR$(e); "|"; _TOSTR$(f); "|"
+PRINT _TOSTR$(5); "|"; _TOSTR$(1.5); "|"; _TOSTR$(1E+20); "|"; _TOSTR$(1D-20); "|"; _TOSTR$(123456789.123#); "|"
+PRINT _TOSTR$(c, 3); "|"; _TOSTR$(b, 2); "|"; _TOSTR$(123456.789#, 4); "|"; _TOSTR$(1234, 2); "|"; _TOSTR$(2.5, 1); "|"; _TOSTR$(.001, 2)
+PRINT STR$(b); STR$(c); STR$(1E+20); STR$(1D+20); STR$(16777217); STR$(.1!); STR$(.1#)
+SYSTEM
+=> "-5|0.3333333|0.3333333333333333|9007199254740993|18446744073709551615|0.5|\n5|1.5|1E+20|9.999999999999999D-21|123456789.123|\n0.333|0.33|1.235D+05|1234|2|0.001\n .3333333 .3333333333333333 1E+20 1D+20 16777217 .1 .1\n"
+
+## hashes
+PRINT HEX$(_CRC32("hello")); " "; HEX$(_ADLER32("hello")); " "; _MD5$("hello"); " "; _MD5$(""); _CRC32(""); _ADLER32("")
+PRINT _CRC32("hello"); _ADLER32("Wikipedia")
+SYSTEM
+=> "3610A686 62C0215 5D41402ABC4B2A76B9719D911017C592 D41D8CD98F00B204E9800998ECF8427E 0  1 \n 907060870  300286872 \n"
+
+## base64
+PRINT _BASE64ENCODE$("hello"); " "; _BASE64ENCODE$(""); "|"; _BASE64ENCODE$(CHR$(0) + CHR$(255) + CHR$(250)); " "; _BASE64DECODE$("aGVsbG8="); "|"; _BASE64DECODE$("aGVs"); "|"
+PRINT _ENCODEURL$("a b&c=d/e?f~g-h_i.j%" + CHR$(200)); " "; _DECODEURL$("a%20b%26c+d%7E")
+SYSTEM
+=> "aGVsbG8= |AP/6 hello|hel|\na%20b%26c%3Dd/e?f~g-h_i.j%25%C8 a b&c+d~\n"
+
+## files
+_WRITEFILE "x.txt", "one" + CHR$(13) + CHR$(10) + "two"
+PRINT LEN(_READFILE$("x.txt")); _READFILE$("x.txt")
+_WRITEFILE "x.txt", ""
+PRINT LEN(_READFILE$("x.txt"))
+ON ERROR GOTO h
+PRINT _READFILE$("missing.txt")
+_WRITEFILE "no\such\x.txt", "a"
+PRINT "end"
+SYSTEM
+h: PRINT "error"; ERR; _ERRORMESSAGE$: RESUME NEXT
+SYSTEM
+=> " 8 one\ntwo\n 0 \nerror 53 File not found\nerror 76 Path not found\nend\n"
+
+## deflate
+a$ = STRING$(1000, "a") + "xyz"
+z$ = _DEFLATE$(a$)
+PRINT LEN(z$) < 100; _INFLATE$(z$) = a$; _INFLATE$(z$, LEN(a$)) = a$
+b$ = _DEFLATE$(a$, 1): PRINT _INFLATE$(b$) = a$
+SYSTEM
+=> "-1 -1 -1 \n-1 \n"
+
+## strings
+PRINT _TRIM$("  a b  "); "|"; _INSTRREV("a,b,c", ","); _INSTRREV(3, "a,b,c", ","); _STRCMP("a", "b"); _STRICMP("A", "a")
+a$ = "hello": ASC(a$, 1) = 74: PRINT a$; ASC(a$, 2)
+PRINT _BIN$(10); " "; HEX$(-1); " "; HEX$(255~%%); " "; OCT$(8); " "; _BIN$(-1%%)
+PRINT "a" + STR$(-1) + STR$(1); VAL("&HFF"); VAL("&HFFFF"); VAL("1e3x"); VAL("&B101"); VAL("&O17")
+SYSTEM
+=> "a b| 4  2 -1  0 \nJello 101 \n1010 FFFF FF 10 11111111\na-1 1 255  65535  1000  5  15 \n"
+
+## cast
+DIM a AS DOUBLE: a = 3.7
+PRINT _CAST(LONG, a); _CAST(INTEGER, 70000); _CAST(_BYTE, 200); _CAST(SINGLE, 1 / 3#); _CAST(_UNSIGNED _BYTE, -1); _CAST(LONG, -3.7)
+SYSTEM
+=> " 3  4464 -56  .3333333  255 -3 \n"
+
+## bits
+DIM a AS _UNSIGNED LONG, b AS _BYTE, c AS INTEGER, d AS _INTEGER64
+PRINT _SHL(1, 40); _SHR(-8, 1); _READBIT(5, 2); _SETBIT(0, 4); _RESETBIT(31, 0); _TOGGLEBIT(1, 1)
+a = 4294967295: PRINT _SHL(a, 1); _SHR(a, 4): b = -128: PRINT _SHR(b, 1); _SHL(b, 1): c = 1: PRINT _SETBIT(c, 15); _TOGGLEBIT(c, 0)
+d = 1: PRINT _SHL(d, 62); _SHL(d, 63); _SETBIT(d, 63)
+SYSTEM
+=> " 1099511627776  9223372036854775804 -1  16  30  3 \n 8589934590  268435455 \n 9223372036854775744  18446744073709551360 \n 32769  0 \n 4611686018427387904  9223372036854775808  9223372036854775809 \n"
+
+## hsb
+DIM c AS _UNSIGNED LONG
+c = _HSB32(120, 100, 50): PRINT HEX$(c); " "; HEX$(_HSBA32(210, 40, 80, 50))
+PRINT _HUE32(_RGB32(10, 200, 30)); _SATURATION32(_RGB32(10, 200, 30)); _BRIGHTNESS32(_RGB32(10, 200, 30))
+PRINT _HUE32(_RGB32(50)); _SATURATION32(_RGB32(50)); HEX$(_HSB32(400, 120, -3))
+SYSTEM
+=> "FF008000 807AA3CC\n 126.3157894736842  95  78.43137254901961 \n 0  0 FF000000\n"
+
+## saveimage
+i& = _NEWIMAGE(4, 2, 32): _DEST i&: PSET (1, 1), _RGB32(255, 0, 0): PSET (0, 0), _RGBA32(1, 2, 3, 4)
+_SAVEIMAGE "a.png", i&: _SAVEIMAGE "b.bmp", i&
+j& = _LOADIMAGE("a.png", 32): _SOURCE j&: _DEST _CONSOLE
+PRINT _WIDTH(j&); _HEIGHT(j&); HEX$(POINT(1, 1)); " "; HEX$(POINT(0, 0)); " "; HEX$(POINT(3, 1))
+j& = _LOADIMAGE("b.bmp", 32): _SOURCE j&: PRINT HEX$(POINT(1, 1)); " "; HEX$(POINT(0, 0))
+SYSTEM
+=> " 4  2 FFFF0000 4000000 0\nFFFF0000 4000000\n"
+
+## precomp
+$LET ABC = 5
+$IF ABC = 5 AND WIN THEN
+PRINT "five"
+$ELSEIF ABC = 6 THEN
+PRINT "six"
+$ELSE
+PRINT "other"
+$END IF
+$IF VERSION >= 4.0.0 THEN
+PRINT "v4"
+$END IF
+$IF PHOENIX_EDITION = TRUE THEN
+PRINT "pe"
+$END IF
+SYSTEM
+=> "five\nv4\n"
+
+## asserts
+$ASSERTS
+a = 5
+_ASSERT a = 5
+_ASSERT a > 1, "fine"
+PRINT "ok"
+SYSTEM
+=> "ok\n"
+
+## numbers
+PRINT 1 / 3; 1 / 3#; 1E+7; 1E-5; 123456.789; .1 + .2; .1# + .2#; 1D+100; 100000000; 16777217; -0.5
+PRINT 5 / 2; 7 \ 2; -7 \ 2; -7 MOD 3; 2 ^ .5; 2 ^ 10; 10 / 4&; 1 / 3&&
+a! = 1 / 3: b# = a!: c# = 1 / 3: PRINT a!; b#; c#
+DIM f AS _FLOAT: f = 1 / 3: PRINT f
+PRINT USING "###.## ##.##^^^^ $$#,###.##"; 3.14159; 1234.5; 9876.543
+PRINT CINT(2.5); CINT(3.5); CLNG(-2.5); INT(-2.5); FIX(-2.5); _ROUND(2.5); _ROUND(3.5); _CEIL(2.1); SGN(-3)
+RANDOMIZE 5: PRINT RND; RND: RANDOMIZE USING 5: PRINT RND
+SYSTEM
+=> " .3333333333333333  .3333333333333333  1E+07  .00001  123456.789  .3  .3  1D+100  100000000  16777217 -.5 \n 2.5  3 -3 -1  1.414214  1024  2.5  .3333333333333333 \n .3333333  .3333333432674408  .3333333333333333 \n .3333333333333333 \n  3.14  1.23E+03  $9,876.54\n 2  4 -2 -3 -2  2  4  3 -1 \n .3257257  .7353894 \n .3257257 \n"
+
+## types
+TYPE t
+a AS INTEGER
+b AS STRING
+c AS STRING * 4
+END TYPE
+DIM x AS t, y(3) AS t, z AS t
+x.a = 5: x.b = "dynamic": x.c = "abcdef": y(2) = x: z = x: z.b = "other"
+PRINT y(2).a; y(2).b; y(2).c; "|"; x.b; z.b
+s x
+PRINT x.b; x.a
+SUB s (q AS t)
+q.b = "changed": q.a = q.a + 1
+END SUB
+SYSTEM
+=> " 5 dynamicabcd|dynamicother\nchanged 6 \n"
+
+## acopy
+DIM a(1 TO 5) AS LONG, b(0 TO 9) AS LONG
+FOR i = 1 TO 5: a(i) = i * 10: NEXT
+_ARRAYCOPY a(2 TO 4) TO b(5)
+FOR i = 0 TO 9: PRINT b(i);: NEXT: PRINT
+_ARRAYCOPY a() TO b()
+PRINT LBOUND(b); UBOUND(b);: FOR i = LBOUND(b) TO UBOUND(b): PRINT b(i);: NEXT: PRINT
+_ARRAYCOPY a() TO b(3)
+FOR i = LBOUND(b) TO UBOUND(b): PRINT b(i);: NEXT: PRINT
+_ARRAYCOPY a(4 TO 5) TO b()
+FOR i = LBOUND(b) TO UBOUND(b): PRINT b(i);: NEXT: PRINT
+_ARRAYCOPY a(1 TO 4) TO a(2)
+FOR i = 1 TO 5: PRINT a(i);: NEXT: PRINT
+SYSTEM
+=> " 0  0  0  0  0  20  30  40  0  0 \n 0  9  0  10  20  30  40  50  30  40  0  0 \n 0  10  20  10  20  30  40  50  0  0 \n 0  10  20  10  40  50  40  50  0  0 \n 10  10  20  30  40 \n"
+
+## acopyerr
+ON ERROR GOTO h
+DIM a(1 TO 3) AS LONG, b(1 TO 2) AS LONG
+a(1) = 1: a(2) = 2: a(3) = 3
+_ARRAYCOPY a(1 TO 3) TO b(1): PRINT b(1); b(2)
+_ARRAYCOPY a(0 TO 1) TO b(1): PRINT b(1); b(2)
+_ARRAYCOPY a(3 TO 1) TO b(1): PRINT b(1); b(2)
+_ARRAYCOPY a() TO b(): PRINT b(1); b(2)
+_ARRAYCOPY a(2 TO 3) TO b(2): PRINT b(1); b(2)
+_ARRAYCOPY a(2 TO 3) TO b(): PRINT b(1); b(2)
+SYSTEM
+h: PRINT "error"; ERR: RESUME NEXT
+SYSTEM
+=> "error 9 \n 0  0 \nerror 9 \n 0  0 \nerror 9 \n 0  0 \nerror 9 \n 0  0 \nerror 9 \n 0  0 \nerror 9 \n 0  0 \n"
+
+## handlers
+ON ERROR GOTO one
+ERROR 5
+ON ERROR GOTO _NEWHANDLER two
+ERROR 6
+ON ERROR GOTO _NEWHANDLER three
+ERROR 7
+ON ERROR GOTO _LASTHANDLER
+ERROR 8
+ON ERROR GOTO _LASTHANDLER
+ERROR 9
+PRINT "end"
+SYSTEM
+one: PRINT "one"; ERR: RESUME NEXT
+two: PRINT "two"; ERR: RESUME NEXT
+three: PRINT "three"; ERR: RESUME NEXT
+SYSTEM
+=> "one 5 \ntwo 6 \nthree 7 \ntwo 8 \none 9 \nend\n"
+
+## err11
+ON ERROR GOTO h
+FOR i = 10 TO 40
+IF i <> 11 THEN n = i: ERROR i
+NEXT
+SYSTEM
+h: PRINT n; _ERRORMESSAGE$(n): RESUME NEXT
+SYSTEM
+=> sha1:ddcde2887691bf5d9e5cad0de725c2d21ddd6deb
+
+## err41
+ON ERROR GOTO h
+FOR i = 41 TO 80
+n = i: ERROR i
+NEXT
+n = 258: PRINT _ERRORMESSAGE$(258); _ERRORMESSAGE$(300); _ERRORMESSAGE$(0)
+SYSTEM
+h: PRINT n; _ERRORMESSAGE$(n): RESUME NEXT
+SYSTEM
+=> sha1:909766d48d526faac2ccdb6316f4c0978c1873a2
+
+## tostr2
+PRINT _TOSTR$(1D-20); "|"; _TOSTR$(1D+16); "|"; _TOSTR$(1D+15); "|"; _TOSTR$(1D+17); "|"; _TOSTR$(-.5#); "|"; _TOSTR$(.00001#); "|"; _TOSTR$(.0001#); "|"; _TOSTR$(1234567890123456#); "|"; _TOSTR$(12345678901234567#); "|"
+DIM s AS SINGLE, d AS DOUBLE
+s = 1E7: PRINT _TOSTR$(s); "|";: s = 1E6: PRINT _TOSTR$(s); "|";: s = 1234567: PRINT _TOSTR$(s); "|";: s = 12345678: PRINT _TOSTR$(s); "|";: s = 1E-5: PRINT _TOSTR$(s); "|";: s = .0001234: PRINT _TOSTR$(s); "|";: s = -2.5E30: PRINT _TOSTR$(s); "|"
+d = 123456.789
+FOR i = 0 TO 17: PRINT _TOSTR$(d, i); "|";: NEXT: PRINT
+s = 123.456: FOR i = 1 TO 9: PRINT _TOSTR$(s, i); "|";: NEXT: PRINT
+PRINT _TOSTR$(1234567, 3); "|"; _TOSTR$(2.5, 1); "|"; _TOSTR$(3.5, 1); "|"; _TOSTR$(.000012345#, 2); "|"; _TOSTR$(0, 3); "|"; _TOSTR$(0#, 3); "|"; _TOSTR$(1D+20, 2); "|"; _TOSTR$(100#, 5); "|"
+SYSTEM
+=> sha1:6f88497ad62cb58d2f920cdb1912274e497b48ab
+
+## negate2
+FOR x = -1 TO 1 STEP .25: PRINT _NEGATE x; x _ANDALSO -1; x _ORELSE 0;: NEXT: PRINT
+d# = .4: PRINT _NEGATE d#; d# _ANDALSO -1; NOT d#; NOT .5; _NEGATE 1.5
+IF .4 _ANDALSO 1 THEN PRINT "t" ELSE PRINT "f"
+PRINT _IIF(.4, 1, 2)
+IF .4 THEN PRINT "t" ELSE PRINT "f"
+SYSTEM
+=> " 0 -1 -1  0 -1 -1 -1  0  0 -1  0  0 -1  0  0 -1  0  0 -1  0  0  0 -1 -1  0 -1 -1 \n-1  0 -1 -1  0 \nf\n 2 \nt\n"
+
+## castround
+FOR x = -2.5 TO 2.5 STEP .5: PRINT _CAST(LONG, x);: NEXT: PRINT
+PRINT _CAST(LONG, 2.9#); _CAST(_BYTE, 127.9); _CAST(_INTEGER64, 1E+10); _CAST(DOUBLE, .1!); _CAST(LONG, 3000000000&&); _CAST(_UNSIGNED LONG, -1); _CAST(INTEGER, 40000&)
+DIM l AS LONG: l = 7: PRINT _CAST(SINGLE, l) / 2; _CAST(DOUBLE, l) / 3
+SYSTEM
+=> "-2 -2 -1 -1  0  0  0  1  1  2  2 \n 2  127  10000000000  .1 -1294967296  4294967295 -25536 \n 3.5  2.333333333333333 \n"
+
+## urls
+FOR i = 32 TO 126: a$ = a$ + CHR$(i): NEXT
+PRINT _ENCODEURL$(a$): PRINT _DECODEURL$("%zz%4%41+%2B%"); "|"
+PRINT _BASE64DECODE$("a!b"); "|"; LEN(_BASE64DECODE$("aGVsbG8")); LEN(_BASE64DECODE$("aGV sbG8="))
+SYSTEM
+=> "%20%21%22#%24%25%26%27%28%29%2A%2B%2C-./0123456789:%3B%3C%3D%3E?%40ABCDEFGHIJKLMNOPQRSTUVWXYZ%5B%5C%5D%5E_%60abcdefghijklmnopqrstuvwxyz%7B%7C%7D~\n\u0000\u000441++\u0000|\n| 0  0 \n"
+
+## bits2
+DIM u AS _UNSIGNED _INTEGER64, l AS LONG, i AS _INTEGER64
+u = -1: PRINT u; _SHR(u, 1); _SHL(u, 1); _SETBIT(u, 1); _RESETBIT(u, 0); _TOGGLEBIT(u, 63); _READBIT(u, 63)
+l = -2: PRINT _SHL(l, 1); _SHR(l, 1); _RESETBIT(l, 1); _TOGGLEBIT(l, 0): l = _SHL(l, 1): PRINT l: i = _SHR(l, 1): PRINT i
+PRINT HEX$(_SHL(l, 1)); " "; HEX$(_SHR(l, 60)); " "; _SHL(1, 3) + 1; _SHL(1, 3) / 3; _SHL(3, 2) * -1; _SHL(1, 64); _SHL(1, 65)
+IF _SHL(-1, 0) = -1 THEN PRINT "eq" ELSE PRINT "ne"
+PRINT _TOSTR$(u); " "; _TOSTR$(i); " "; _MIN(u, 5); _MAX(u, 5); _MAX(i, l); _CLAMP(u, 1, 10)
+SYSTEM
+=> " 18446744073709551615  9223372036854775807  18446744073709551614  18446744073709551615  18446744073709551614  9223372036854775807 -1 \n 18446744073709551612  9223372036854775807  18446744073709551612  18446744073709551615 \n-4 \n 9223372036854775806 \nFFF8 F  9  2.666666666666667 -12  1  2 \neq\n18446744073709551615 9223372036854775806  5  18446744073709551615  9223372036854775806  10 \n"
+
+## hsb2
+FOR a = 0 TO 100 STEP 7: PRINT HEX$(_HSBA32(a * 3.3, a, 100 - a / 3, a)); " ";: NEXT: PRINT
+FOR a = 0 TO 360 STEP 31: PRINT HEX$(_HSB32(a, 77.7, 33.3)); " ";: NEXT: PRINT
+PRINT _HUE32(_RGB32(200, 10, 250)); _HUE32(_RGB32(250, 10, 200)); _SATURATION32(0); _BRIGHTNESS32(0); HEX$(_HSB32(-20, 50, 50))
+SYSTEM
+=> "FFFFFF 12F9EEE8 24F3EBD1 36E5EDBB 47C4E7A6 5998E192 6B7FDB9C 7D6DD5B5 8F5BC6CF A14B8EC9 B33B4FC3 C44E2CBE D67D1DB8 E8B210B1 FAAC036A \nFF551313 FF553513 FF535513 FF315513 FF135517 FF135539 FF134E55 FF132C55 FF1C1355 FF3E1355 FF55134A FF551328 \n 287.5  312.5  0  0 FF804040\n"
+
+## minmax2
+DIM b AS _BYTE, s AS SINGLE, d AS DOUBLE, i AS INTEGER
+b = -5: s = .1: d = .1: i = 300
+PRINT _MIN(b, i); _MAX(s, d); _MIN(s, d); _MAX(b, 2.5); _MIN(i, 1E10); _CLAMP(i, b, s); _MAX(-0.5, -1); _CLAMP(5, 10, 1); _MAX(1, 1.5#) / 7; _MIN(7, 9) / 2
+SYSTEM
+=> "-5  .1000000014901161  .1  2.5  300  .1 -.5  5  .2142857142857143  3.5 \n"
+
+## embed2
+_WRITEFILE "q.txt", "hello"
+PRINT _READFILE$("q.txt"); LEN(_READFILE$("q.txt")): KILL "q.txt"
+SYSTEM
+=> "hello 5 \n"
+
+## handler2
+ON ERROR GOTO one
+CALL s
+ERROR 7
+ON ERROR GOTO 0
+ON ERROR GOTO _NEWHANDLER two
+ERROR 8
+ON ERROR GOTO one
+ON ERROR GOTO _NEWHANDLER two
+ON ERROR GOTO _LASTHANDLER
+ERROR 9
+PRINT "end"
+SYSTEM
+one: PRINT "one"; ERR: RESUME NEXT
+two: PRINT "two"; ERR: RESUME NEXT
+SUB s
+ON ERROR GOTO _NEWHANDLER two
+ERROR 5
+ON ERROR GOTO _LASTHANDLER
+ERROR 6
+END SUB
+SYSTEM
+=> "two 5 \none 6 \none 7 \ntwo 8 \none 9 \nend\n"
+
+## tostr3
+DIM f AS _FLOAT, s AS SINGLE: f = 1 / 3: s = 2.5
+PRINT _TOSTR$(f, 5); "|"; _TOSTR$(1E30); "|"; _TOSTR$(f * 1E-10, 3); "|"; _TOSTR$(9.9999, 2); "|"; _TOSTR$(.99999#, 3); "|"; _TOSTR$(12.5#, 2); "|"; _TOSTR$(13.5#, 2); "|"; _TOSTR$(s * 2); "|"; _TOSTR$(-1 / 3, 3); "|"; _TOSTR$(5 / 2); "|"; _TOSTR$(d#); "|"
+DIM b AS _BYTE, i AS INTEGER: b = -7: PRINT _TOSTR$(b); _TOSTR$(i); _TOSTR$(b * 2); _TOSTR$(&HFF); _TOSTR$(LEN("abc")); _TOSTR$(1D-300); _TOSTR$(_PI)
+SYSTEM
+=> "0.33333|1E+30|3.33F-11|10|1|12|14|5|-0.333|2.5|0|\n-70-1425531D-3003.141592653589793\n"
+
+## acopy3
+TYPE t
+v(1 TO 3) AS LONG
+END TYPE
+DIM x AS t, b(1 TO 3) AS LONG, u(3) AS _UNSIGNED _BYTE, w(3) AS _UNSIGNED _BYTE, f(2) AS STRING * 3, g(2) AS STRING * 3
+x.v(1) = 1: x.v(2) = 2: x.v(3) = 3: u(1) = 200: f(1) = "abcd"
+_ARRAYCOPY x.v() TO b(): PRINT b(1); b(2); b(3)
+b(2) = 9: _ARRAYCOPY b(2 TO 3) TO x.v(1): PRINT x.v(1); x.v(2); x.v(3)
+_ARRAYCOPY u() TO w(): PRINT w(1); w(2): _ARRAYCOPY f() TO g(): PRINT g(1)
+s b()
+PRINT b(1); b(3)
+SUB s (q() AS LONG)
+REDIM z(1 TO 3) AS LONG: z(1) = 70: z(3) = 71
+_ARRAYCOPY z() TO q()
+END SUB
+SYSTEM
+=> " 1  2  3 \n 9  3  3 \n 200  0 \nabc\n 70  71 \n"
+
+## alltext
+a$ = _STR_EMPTY + "," + _STR_CRLF + "," + _STR_LF + "," + _STR_NAT_EOL + "," + _CHR_NUL + "," + _CHR_SOH + "," + _CHR_STX + "," + _CHR_ETX: FOR i = 1 TO LEN(a$): PRINT ASC(a$, i);: NEXT: PRINT
+a$ = _CHR_EOT + "," + _CHR_ENQ + "," + _CHR_ACK + "," + _CHR_BEL + "," + _CHR_BS + "," + _CHR_HT + "," + _CHR_LF + "," + _CHR_VT: FOR i = 1 TO LEN(a$): PRINT ASC(a$, i);: NEXT: PRINT
+a$ = _CHR_FF + "," + _CHR_CR + "," + _CHR_SO + "," + _CHR_SI + "," + _CHR_DLE + "," + _CHR_DC1 + "," + _CHR_DC2 + "," + _CHR_DC3: FOR i = 1 TO LEN(a$): PRINT ASC(a$, i);: NEXT: PRINT
+a$ = _CHR_DC4 + "," + _CHR_NAK + "," + _CHR_SYN + "," + _CHR_ETB + "," + _CHR_CAN + "," + _CHR_EM + "," + _CHR_SUB + "," + _CHR_ESC: FOR i = 1 TO LEN(a$): PRINT ASC(a$, i);: NEXT: PRINT
+a$ = _CHR_FS + "," + _CHR_GS + "," + _CHR_RS + "," + _CHR_US + "," + _CHR_DEL + "," + _CHR_SPACE + "," + _CHR_EXCLAMATION + "," + _CHR_QUOTE: FOR i = 1 TO LEN(a$): PRINT ASC(a$, i);: NEXT: PRINT
+a$ = _CHR_HASH + "," + _CHR_DOLLAR + "," + _CHR_PERCENT + "," + _CHR_AMPERSAND + "," + _CHR_APOSTROPHE + "," + _CHR_LEFTBRACKET + "," + _CHR_RIGHTBRACKET + "," + _CHR_ASTERISK: FOR i = 1 TO LEN(a$): PRINT ASC(a$, i);: NEXT: PRINT
+a$ = _CHR_PLUS + "," + _CHR_COMMA + "," + _CHR_MINUS + "," + _CHR_FULLSTOP + "," + _CHR_FORWARDSLASH + "," + _CHR_COLON + "," + _CHR_SEMICOLON + "," + _CHR_LESSTHAN: FOR i = 1 TO LEN(a$): PRINT ASC(a$, i);: NEXT: PRINT
+a$ = _CHR_EQUAL + "," + _CHR_GREATERTHAN + "," + _CHR_QUESTION + "," + _CHR_ATSIGN + "," + _CHR_LEFTSQUAREBRACKET + "," + _CHR_BACKSLASH + "," + _CHR_RIGHTSQUAREBRACKET + "," + _CHR_CARET: FOR i = 1 TO LEN(a$): PRINT ASC(a$, i);: NEXT: PRINT
+a$ = _CHR_UNDERSCORE + "," + _CHR_GRAVE + "," + _CHR_LEFTCURLYBRACKET + "," + _CHR_VERTICALBAR + "," + _CHR_RIGHTCURLYBRACKET + "," + _CHR_TILDE: FOR i = 1 TO LEN(a$): PRINT ASC(a$, i);: NEXT: PRINT
+SYSTEM
+=> sha1:a67b22c1f166dc7233c5c683bb16a0305b8f437e
+
+## clamp
+PRINT _CLAMP(20, 10, 1); _CLAMP(0, 10, 1); _CLAMP(5, 10, 1); _CLAMP(1.5, 2, 1)
+SYSTEM
+=> " 10  1  5  1.5 \n"
+
+## ifparen
+$IF (WIN) THEN
+PRINT "x"
+$END IF
+SYSTEM
+=> ""
+
+## ifdef
+$IF DEFINED(WIN) THEN
+PRINT "x"
+$END IF
+SYSTEM
+=> ""
+
+## ifunknown
+$IF ABC THEN
+PRINT "x"
+$ELSE
+PRINT "y"
+$END IF
+SYSTEM
+=> "y\n"
+
+## status2
+ON ERROR GOTO h
+PRINT _STATUSCODE(0)
+PRINT _STATUSCODE(5)
+OPEN "a.txt" FOR OUTPUT AS #1
+PRINT _STATUSCODE(1)
+PRINT "x"
+SYSTEM
+h: PRINT "error"; ERR: RESUME NEXT
+SYSTEM
+=> "error 52 \nerror 52 \nerror 52 \nx\n"
+
+## dunder
+__x = 3: PRINT __x
+SYSTEM
+=> " 3 \n"
+
+## u64out
+DIM w AS _UNSIGNED _INTEGER64, a(3) AS _UNSIGNED _INTEGER64, i AS _INTEGER64
+w = 5
+PRINT USING "######"; w - 6
+PRINT USING "###"; w
+WRITE w - 6, w, -w
+a(1) = w - 6: PRINT a(1); a(1) + 1; a(1) \ 3
+a(2) = _SHL(1, 63): PRINT a(2); a(2) \ 2; a(2) MOD 7; a(2) > 0; a(2) = _SHL(1, 63)
+i = _SHL(1, 63): PRINT i; i = a(2); i < 0; i = _SHL(1, 63)
+IF a(2) THEN PRINT "t"
+IF w - 5 THEN PRINT "t" ELSE PRINT "f"
+PRINT f(w - 6); _MIN(w - 6, 3.5); _CLAMP(w, 1, 3); _IIF(w > 4, w - 6, w); -(w - 6); NOT (w - 6)
+w = 10: w = w + 1.6: PRINT w: w = w * 2 - 30: PRINT w
+FOR j = 1 TO 2: w = w \ 1000: NEXT: PRINT w; SQR(w) > 0; LOG(w) > 0; w ^ 2
+SELECT CASE w: CASE 1 TO 5: PRINT "lo": CASE IS > 5: PRINT "hi": END SELECT
+FUNCTION f (x AS _UNSIGNED _INTEGER64)
+f = x
+END FUNCTION
+SYSTEM
+=> "    -1\n  5\n-1,5,18446744073709551611\n 18446744073709551615  0  6148914691236517205 \n 9223372036854775808  4611686018427387904  1 -1 -1 \n-9223372036854775808 -1 -1 -1 \nt\nf\n 1.844674E+19  3.5  3  18446744073709551615  1  0 \n 12 \n 18446744073709551610 \n 18446744073709 -1 -1  3.402823669209181D+26 \nhi\n"
+
+## handler3
+ON ERROR GOTO _LASTHANDLER
+ON ERROR GOTO a
+ON ERROR GOTO _NEWHANDLER b
+ON ERROR GOTO _NEWHANDLER c
+ERROR 5
+ON ERROR GOTO _LASTHANDLER
+ERROR 6
+ON ERROR GOTO c
+ERROR 7
+ON ERROR GOTO _LASTHANDLER
+ERROR 8
+PRINT "end"
+SYSTEM
+a: PRINT "a"; ERR: RESUME NEXT
+b: PRINT "b"; ERR: RESUME NEXT
+c: PRINT "c"; ERR: RESUME NEXT
+SYSTEM
+=> "c 5 \nb 6 \nc 7 \na 8 \nend\n"
+
+## copyedge
+DIM a(5) AS LONG, b(2 TO 4) AS LONG, s(2) AS STRING, t(2) AS STRING
+ON ERROR GOTO h
+FOR i = 0 TO 5: a(i) = i: NEXT
+_ARRAYCOPY a(1.6 TO 3.4) TO b(2.4): PRINT b(2); b(3); b(4)
+_ARRAYCOPY a() TO b(): PRINT b(2)
+_ARRAYCOPY a(3 TO 2) TO b(2)
+_ARRAYCOPY a(0 TO 3) TO a(1): FOR i = 0 TO 5: PRINT a(i);: NEXT: PRINT
+s(1) = "x": _ARRAYCOPY s() TO t(): s(1) = "y": PRINT t(1); s(1)
+SYSTEM
+h: PRINT "error"; ERR: RESUME NEXT
+SYSTEM
+=> " 2  3  0 \nerror 9 \n 2 \nerror 9 \n 0  0  1  2  3  5 \nxy\n"
+
+## u64a
+DIM u AS _UNSIGNED _INTEGER64, v AS _UNSIGNED LONG, l AS LONG, w AS _UNSIGNED _INTEGER64, i AS _INTEGER64
+u = 12: v = 12: l = -1: i = -1
+PRINT u * -1; u * l; v * -1; v * l; u - 20; v - 20; u + v; u * i; v * i
+w = -1: PRINT w; w + 1; w - 1; w * 2; w / 2; w \ 2; w MOD 10; -w; w AND 255; w OR 1; NOT w
+IF w = -1 THEN PRINT "a"
+IF w = l THEN PRINT "b"
+IF w > 5 THEN PRINT "c" ELSE PRINT "d"
+IF w > l THEN PRINT "e" ELSE PRINT "f"
+IF v > l THEN PRINT "g" ELSE PRINT "h"
+IF _SHL(3, 2) > -1 THEN PRINT "i" ELSE PRINT "j"
+PRINT HEX$(w); " "; HEX$(_SETBIT(0, 63)); " "; HEX$(_SHL(1, 40)); " "; HEX$(_SHR(w, 1)); " "; HEX$(_RESETBIT(-1, 0)); " "; HEX$(_SHL(-1, 3))
+PRINT _SHL(1, 64); _SHL(1, 65); _SHR(8, 64); _SHR(8, 67); _SETBIT(0, 64); _READBIT(1, 64); _TOGGLEBIT(0, 65); _RESETBIT(3, 64)
+l = _SHL(1, 31): PRINT l; _SHL(l, 1); _SHR(l, 1); _SHL(2.5, 1); _SHL(1, 1.5)
+SYSTEM
+=> "-12 -12  4294967284  4294967284 -8  4294967288  24 -12 -12 \n 18446744073709551615  0 -2 -2  9.223372036854776D+18  9223372036854775807  5  1  255 -1  0 \na\nb\nc\nf\nh\nj\nFFFFFFFFFFFFFFFF 8000000000000000 10000000000 7FFFFFFFFFFFFFFF FFFE FFF8\n 1  2  8  1  1 -1  2  2 \n-2147483648  18446744069414584320  9223372035781033984  4  4 \n"
+
+## u64b
+DIM w AS _UNSIGNED _INTEGER64, i AS _INTEGER64, d AS DOUBLE, s AS SINGLE, v AS _UNSIGNED _INTEGER64
+w = -1: v = 5
+PRINT (w - 1) \ 2; (w - 1) MOD 10; (w - 1) / 2; (w - 1) * 2 + 1; w \ -1; -10 \ v; -10 MOD v; w ^ 1; w * 1.5
+d = w - 1: PRINT d: d = v - 6: PRINT d: s = v - 6: PRINT s: i = v - 6: PRINT i: w = v - 6: PRINT w
+IF (v - 6) > 5 THEN PRINT "a" ELSE PRINT "b"
+IF v - 6 < 0 THEN PRINT "c" ELSE PRINT "d"
+IF v > -1.5 THEN PRINT "e" ELSE PRINT "f"
+PRINT STR$(v - 6); " "; HEX$(v - 7); " "; HEX$(v); " "; ABS(v - 6); SGN(v - 6); INT(v - 6); -v; ABS(-v)
+PRINT _MAX(v - 6, 1); _TOSTR$(v - 6); " "; CDBL(v - 6); SQR(v + 4)
+SELECT CASE v - 6: CASE IS < 0: PRINT "neg": CASE ELSE: PRINT "pos": END SELECT
+FOR v = 3 TO 1 STEP -1: PRINT v;: NEXT: PRINT
+PRINT _SHL(-1, 1); STR$(_SHL(-1, 1)); _SHL(-1, 1) + 0; ABS(_SHL(-1, 1)); _SHL(-1, 1) / 2; (_SHL(1, 2) AND -1); NOT _SHL(1, 2)
+SYSTEM
+=> sha1:a632261a8301ae76c61e1f715d119f43d4d73ffc

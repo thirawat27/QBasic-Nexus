@@ -208,12 +208,11 @@ _parseLineInput() {
     const target = this._parseAssignableTarget({
       contextLabel: 'LINE INPUT',
     });
-    const escaped = prompt.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 
     this._emit(
       `${target.targetExpr} = ${this._wrapAssignmentValue(
         target.name,
-        `await _input("${escaped}"${staysOnLine})`,
+        `await _input(${JSON.stringify(prompt)}${staysOnLine})`,
         target.wrapOptions,
       )};`,
     );

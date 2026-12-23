@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * Compares the built-in transpiler with QB64 2.1.
+ * Compares the built-in transpiler with QB64 2.1 and QB64-PE 4.8.1.
  *
- * test/fixtures/qb64-results.txt holds small programs together with what the
- * real compiler printed for them. Every program runs in a process and a folder
+ * test/fixtures/qb64-results.txt and qb64pe-results.txt hold small programs
+ * together with what the real compiler printed for them. Every program runs in a process and a folder
  * of its own, a few at a time.
  */
 
@@ -17,7 +17,9 @@ const { spawn } = require('node:child_process');
 const Transpiler = require('../src/compiler/parser');
 
 // Compiled tests run from out/test; the fixtures stay in test/fixtures.
-const FIXTURE = path.join(__dirname, '..', '..', 'test', 'fixtures', 'qb64-results.txt');
+const FIXTURES = ['qb64-results.txt', 'qb64pe-results.txt'].map((name) =>
+  path.join(__dirname, '..', '..', 'test', 'fixtures', name),
+);
 const TIMEOUT_MS = 20000;
 const WORKERS = 4;
 
@@ -25,11 +27,8 @@ console.log('\n🧪 QB64 Result Tests\n');
 
 /** @returns {{name: string, source: string, expected: string}[]} */
 function readPrograms() {
-  return fs
-    .readFileSync(FIXTURE, 'utf8')
-    .replace(/\r\n/g, '\n')
-    .split(/^## /m)
-    .slice(1)
+  return FIXTURES
+    .flatMap((file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').split(/^## /m).slice(1))
     .map((block) => {
       const nameEnd = block.indexOf('\n');
       const resultStart = block.lastIndexOf('\n=> ');

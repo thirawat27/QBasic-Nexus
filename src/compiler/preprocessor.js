@@ -163,6 +163,9 @@ function applyCondition(directive, rest, context) {
 
   const condition = /^(.+?)\s*THEN$/i.exec(text)?.[1];
   if (!condition) return `Expected $${directive} condition THEN`;
+  // Two words without a comparison, as in `NOT LINUX`, mean nothing to $IF.
+  const hasGap = (part) => !/[=<>]/.test(part) && /\S\s+\S/.test(part.trim());
+  if (condition.split(/\s+(?:AND|OR|XOR)\s+/i).some(hasGap)) return 'Invalid Resolution of $IF; check statements';
   if (directive === 'IF') {
     const outer = current ? current.active : true;
     const active = outer && evaluateCondition(condition, flags);

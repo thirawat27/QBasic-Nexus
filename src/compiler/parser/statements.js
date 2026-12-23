@@ -274,6 +274,7 @@ const STATEMENT_DISPATCH = Object.freeze({
   _LOGWARN: (parser) => parser._parseHelperCall('_xWriteLog', '"WARN"'),
   _LOGERROR: (parser) => parser._parseHelperCall('_xWriteLog', '"ERROR"'),
   _WRITEFILE: (parser) => parser._parseHelperCall('await _xWriteWholeFile'),
+  _ARRAYCOPY: (parser) => { parser._advance(); return parser._parseArrayCopy(); },
   _EMBEDDATA: (parser) => parser._parseHelperCall('_xEmbed'),
   _MESSAGEBOX: (parser) => parser._parseHelperCall('await _xMessageBox'),
   _NOTIFYPOPUP: (parser) => parser._parseHelperCall('await _xNotify'),

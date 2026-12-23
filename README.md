@@ -1194,7 +1194,7 @@ Recent compatibility work also added real helper/runtime routing for `PRINT USIN
 | **SUB/FUNCTION** | ✅ 100%       | `SUB`, `FUNCTION`, `CALL`, `SHARED`, `COMMON SHARED`, `STATIC`, param passing                       |
 | **Data Types**   | ✅ 95%        | `INTEGER`, `LONG`, `SINGLE`, `DOUBLE`, `STRING`, `TYPE`, nested `TYPE`s                             |
 
-The built-in transpiler is compared with the real QB64 2.1: `test/fixtures/qb64-results.txt` holds programs together with what QB64 printed for them, and every release has to print the same.
+The built-in transpiler is compared with the real QB64 2.1 and QB64-PE 4.8.1: `test/fixtures/qb64-results.txt` and `qb64pe-results.txt` hold programs together with what the compilers printed for them, and every release has to print the same.
 
 **Known Limitations**
 

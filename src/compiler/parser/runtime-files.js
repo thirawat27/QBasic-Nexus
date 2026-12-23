@@ -74,6 +74,7 @@ const _openFiles = new Map();
 let _currentDir = _fileStore.root;
 const _startDir = _currentDir;
 let _dirSearch = null;
+let _filesLeft = null;
 // QB64 ends a line in a file with CR LF, on every system.
 const _FILE_NEWLINE = '\r\n';
 
@@ -561,17 +562,28 @@ function _direxists(dirname) {
   return path && _fileStore.isFolder(path) ? -1 : 0;
 }
 
+/** The path of a folder ends with a separator, as in QB64-PE. */
+function _folderPath(path) {
+  const separator = path.includes('\\') ? '\\' : '/';
+  return path.endsWith(separator) ? path : path + separator;
+}
+
 function _cwd$() {
-  return _currentDir;
+  return _folderPath(_currentDir);
 }
 
 function _startdir$() {
-  return _startDir;
+  return _folderPath(_startDir);
 }
 
 function _wildcardToRegex(spec) {
   const pattern = spec.replace(/[.+^$()|[\]{}\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
   return new RegExp('^' + pattern + '$', 'i');
+}
+
+function _compareFileNames(left, right) {
+  const [a, b] = [left.toUpperCase(), right.toUpperCase()];
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** The files that a name with * and ? stands for, with their folder. */
@@ -588,7 +600,21 @@ function _listFallbackFiles(spec) {
   return _matchFiles(spec).entries
     .filter((entry) => !entry.isFolder)
     .map((entry) => entry.name)
-    .sort((left, right) => left.localeCompare(right));
+    .sort(_compareFileNames);
+}
+
+/** _FILES$: the folders too, with a separator at the end of their names. */
+function _listEntries(spec) {
+  const isWhole = _fileStore.isFolder(_normalizeBasicPath(spec || '.'));
+  const [, folderName, name] = isWhole ? [spec, spec, ''] : /^(.*[\\/:])?(.*)$/.exec(spec);
+  const folder = _normalizeBasicPath(folderName || '.');
+  if (!_fileStore.isFolder(folder)) return [];
+  const pattern = _wildcardToRegex(name || '*');
+  const separator = _folderPath(folder).slice(-1);
+  const entries = _fileStore.list(folder).sort((left, right) => _compareFileNames(left.name, right.name));
+  return [{ name: '.', isFolder: true }, { name: '..', isFolder: true }, ...entries]
+    .filter((entry) => pattern.test(entry.name))
+    .map((entry) => (entry.isFolder ? entry.name + separator : entry.name));
 }
 
 function _dir$(spec) {
