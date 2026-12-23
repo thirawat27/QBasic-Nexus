@@ -117,7 +117,7 @@ SYSTEM
 
 ## precomp
 $LET ABC = 5
-$IF ABC = 5 AND WIN THEN
+$IF ABC = 5 AND 64BIT THEN
 PRINT "five"
 $ELSEIF ABC = 6 THEN
 PRINT "six"

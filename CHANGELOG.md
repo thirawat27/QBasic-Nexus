@@ -18,6 +18,7 @@ All notable changes to "QBasic Nexus" extension will be documented in this file.
 - **`_CAST` to a whole number drops the fraction** instead of rounding it.
 - **`_UNSIGNED _INTEGER64` compares, divides and prints as in QB64-PE**, and `_SHL`, `_SHR`, `_SETBIT`, `_RESETBIT` and `_TOGGLEBIT` return it. `_MIN`, `_MAX` and `_CLAMP` keep 64-bit numbers exact, and `_CLAMP` takes its limits in any order.
 - **`_FILES$` lists folders too**, `_CWD$`, `_STARTDIR$` and `_FULLPATH$` end a folder with a separator, and `_DIR$` returns the folders of the user in Node.js programs.
+- **A backslash in a path works in Node.js programs on Linux and macOS**, as in QB64.
 - **`_FILEDATETIME$` gives month-day-year**, and missing files and folders raise the errors of QB64-PE.
 - **`_BASE64DECODE$`, `_ENCODEURL$` and `_DECODEURL$`** treat unusual text as QB64-PE does.
 - **`_SAVEIMAGE` to PNG and BMP keeps the colours and alpha values** in Node.js programs, and the Retro CRT writes real BMP files.

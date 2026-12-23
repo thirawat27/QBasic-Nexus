@@ -1139,7 +1139,7 @@ function _xCrc(bytes) {
 
 /** PNG, or BMP when the name says so. */
 function _xSavePicture(screen, name, handle) {
-  const file = String(name);
+  const file = _normalizeBasicPath(name);
   if (/\.bmp$/i.test(file)) {
     _nodeFs.writeFileSync(file, screen.toBmp(handle));
     return;
@@ -1171,7 +1171,7 @@ function _xSavePicture(screen, name, handle) {
 function _xLoadPicture(screen, name, mode) {
   let data;
   try {
-    data = _nodeFs.readFileSync(String(name));
+    data = _nodeFs.readFileSync(_normalizeBasicPath(name));
   } catch {
     return -1;
   }

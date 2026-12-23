@@ -10,7 +10,8 @@
 const NODE_STORE = String.raw`
 const _fileStore = {
   root: process.cwd(),
-  resolve: (folder, name) => _nodePath.resolve(folder, name),
+  // As in QB64, a backslash stands between folders on every system.
+  resolve: (folder, name) => _nodePath.resolve(folder, _nodePath.sep === '/' ? name.replace(/\\/g, '/') : name),
   parent: (path) => _nodePath.dirname(path),
   isFile: (path) => _nodeFs.existsSync(path) && !_nodeFs.statSync(path).isDirectory(),
   isFolder: (path) => _nodeFs.existsSync(path) && _nodeFs.statSync(path).isDirectory(),
