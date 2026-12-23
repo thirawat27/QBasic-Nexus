@@ -2,7 +2,7 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
-## [Unreleased]
+## [2.0.6] - 2026-12-23
 
 ### 🐛 Bug Fixes
 
