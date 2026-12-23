@@ -88,6 +88,8 @@ class WebviewManager {
 
   /** @type {string | null} */
   static _lastSourcePath = null;
+  // Files are looked up here, also by a program that RUN or CHAIN started.
+  static _programFolder = null;
 
   /** @type {any | null} Cached TutorialManager module */
   static _tutorialManagerCache = null;
@@ -313,6 +315,8 @@ class WebviewManager {
             }, panel);
           } else if (message.type === 'read_file') {
             void WebviewManager._sendProgramFile(message, panel);
+          } else if (message.type === 'load_program') {
+            void WebviewManager._sendProgram(message, panel);
           } else if (message.type === 'error') {
             console.error('[QBasic CRT] Runtime error:', message.content);
             void WebviewManager._revealRuntimeError(
@@ -374,6 +378,7 @@ class WebviewManager {
     }
 
     WebviewManager._lastSourcePath = sourcePath;
+    WebviewManager._programFolder = sourcePath && path.dirname(sourcePath);
     WebviewManager._resetTranscriptState('run_start');
     WebviewManager.currentPanel.reveal();
     await WebviewManager._waitUntilReady();
@@ -507,21 +512,42 @@ class WebviewManager {
 
   /** Sends a picture, sound, font or text file that lies next to the program. */
   static async _sendProgramFile({ id, name }, panel) {
-    let data = null;
+    const file = await WebviewManager._readProgramFile(name);
+    await panel.webview.postMessage({ type: 'file_data', id, data: file && file.bytes.toString('base64') });
+  }
+
+  /** A file in the folder of the program or below it; null for any other. */
+  static async _readProgramFile(name) {
+    const folder = WebviewManager._programFolder;
+    if (!folder) return null;
     try {
-      const folder = path.dirname(WebviewManager._lastSourcePath || '');
-      const file = path.resolve(folder, String(name));
+      const file = path.resolve(folder, String(name).replace(/\\/g, '/'));
       const relative = path.relative(folder, file);
-      const isInside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
-      if (WebviewManager._lastSourcePath && isInside) {
-        const [realFolder, realFile] = await Promise.all([fs.realpath(folder), fs.realpath(file)]);
-        const { size } = await fs.stat(realFile);
-        if (realFile.startsWith(realFolder + path.sep) && size <= MAX_PROGRAM_FILE_BYTES) {
-          data = (await fs.readFile(realFile)).toString('base64');
-        }
-      }
+      if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+      const [realFolder, realFile] = await Promise.all([fs.realpath(folder), fs.realpath(file)]);
+      const { size } = await fs.stat(realFile);
+      if (!realFile.startsWith(realFolder + path.sep) || size > MAX_PROGRAM_FILE_BYTES) return null;
+      return { file, bytes: await fs.readFile(realFile) };
     } catch {
-      // The program finds out that there is no such file.
+      return null; // The program finds out that there is no such file.
+    }
+  }
+
+  /** RUN "menu" and CHAIN "menu.bas": sends the other program, ready to run. */
+  static async _sendProgram({ id, name }, panel) {
+    // An .exe that QB64 would start was made from the .bas next to it.
+    const source = String(name).trim().replace(/\.exe$/i, '');
+    const found = await WebviewManager._readProgramFile(/\.\w+$/.test(source) ? source : `${source}.bas`);
+    let data = null;
+    if (found) {
+      data = { name: path.basename(found.file), code: '', error: '' };
+      try {
+        const Transpiler = require('../compiler/transpiler');
+        data.code = new Transpiler().transpile(found.bytes.toString('utf8'), 'web', { sourcePath: found.file });
+        WebviewManager._lastSourcePath = found.file;
+      } catch (error) {
+        data.error = error.message;
+      }
     }
     await panel.webview.postMessage({ type: 'file_data', id, data });
   }

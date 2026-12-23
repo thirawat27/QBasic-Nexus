@@ -1852,19 +1852,42 @@
   const fileRequests = new Map();
   let nextFileRequest = 1;
 
-  /** Asks the extension for a file in the folder of the program; null without one. */
-  function readProgramFile(name) {
+  /** Sends a request to the extension; undefined when no answer comes. */
+  function askExtension(type, name) {
     return new Promise((resolve) => {
       const id = nextFileRequest++;
       const finish = (data) => {
         fileRequests.delete(id);
         clearTimeout(timer);
-        resolve(typeof data === 'string' ? atob(data) : null);
+        resolve(data);
       };
       const timer = setTimeout(finish, FILE_REQUEST_TIMEOUT_MS);
       fileRequests.set(id, finish);
-      vscode.postMessage({ type: 'read_file', id, name: String(name) });
+      vscode.postMessage({ type, id, name: String(name) });
     });
+  }
+
+  /** Asks the extension for a file in the folder of the program; null without one. */
+  async function readProgramFile(name) {
+    const data = await askExtension('read_file', name);
+    return typeof data === 'string' ? atob(data) : null;
+  }
+
+  // =========================================================================
+  // RUN AND CHAIN OF ANOTHER PROGRAM
+  // =========================================================================
+
+  let commonValues = [];
+
+  /** The values of COMMON for the program that starts after `startProgram`. */
+  function startProgram({ code, name }, common, keepsScreen) {
+    const id = runId;
+    setTimeout(async () => {
+      if (id !== runId) return; // the user started something else
+      await resetRuntimeState({ keepsFiles: true, keepsScreen });
+      commonValues = common;
+      executeProgram(code, name, keepsScreen);
+    }, 0);
   }
 
   /** The URL of a file: a web address, a file of the program, or one from the disk. */
@@ -3869,6 +3892,9 @@
     sndclose: _sndClose,
     sndopenraw: _sndOpenRaw,
     sndraw: _sndRaw,
+    loadProgram: (name) => askExtension('load_program', name),
+    startProgram,
+    takeCommon: () => commonValues.shift(),
     sndrawbatch: _sndRawBatch,
     wave: _wave,
     sndrawlen: _sndRawLen,
@@ -4147,8 +4173,9 @@
   // Counts the programs, so that loops of an earlier one can stop.
   let runId = 0;
 
-  async function resetRuntimeState() {
+  async function resetRuntimeState({ keepsFiles = false, keepsScreen = false } = {}) {
     runId++;
+    commonValues = [];
     // Stop all sounds and reset audio system
     soundSystem.reset();
     clearTimeout(rawSound.timer);
@@ -4167,8 +4194,10 @@
     sounds.clear();
     nextSoundId = 1;
 
-    programFiles.clear();
-    currentVfsDir = VFS_ROOT;
+    if (!keepsFiles) {
+      programFiles.clear();
+      currentVfsDir = VFS_ROOT;
+    }
 
     // Clear keyboard/mouse state
     keysDown.clear();
@@ -4196,14 +4225,16 @@
     resetChunkTransfer();
 
     // Clear screen - use textContent for faster DOM clear
-    screen.textContent = '';
+    if (!keepsScreen) {
+      screen.textContent = '';
+      usesCells = false;
+      usesLatinText = false;
+      qbScreen.reset();
+      showScreen();
+      syncColors();
+    }
 
     // Reset state
-    usesCells = false;
-    usesLatinText = false;
-    qbScreen.reset();
-    showScreen();
-    syncColors();
     currentSourceLine = 0;
     nextPromptId = 1;
     lastFrameTime = 0;
@@ -4229,15 +4260,17 @@
     });
   }
 
-  function executeProgram(code, filename) {
+  function executeProgram(code, filename, keepsScreen = false) {
     emitRuntimeEvent('run_start', {
       filename: filename || 'Program',
       sourceLine: 0,
     });
     // Only a note in the text layer: the screen of the program is still empty.
-    const banner = '▶ RUNNING: ' + (filename || 'Program') + CRT_NEWLINE + CRT_NEWLINE;
-    queueOutputChunk(banner, { newline: true });
-    showInTextLayer(banner);
+    if (!keepsScreen) {
+      const banner = '▶ RUNNING: ' + (filename || 'Program') + CRT_NEWLINE + CRT_NEWLINE;
+      queueOutputChunk(banner, { newline: true });
+      showInTextLayer(banner);
+    }
 
     try {
       const execution = (0, eval)(code);

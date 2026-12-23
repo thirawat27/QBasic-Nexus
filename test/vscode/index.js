@@ -358,6 +358,17 @@ async function run() {
     await sleep(3000);
   });
 
+  await test('CHAIN in the Retro CRT starts the other program with COMMON', async () => {
+    // The very module that the extension uses, whatever the case of its drive letter.
+    const crt = Object.values(require.cache).find(({ id }) => /[\\/]managers[\\/]WebviewManager\.js$/.test(id))?.exports;
+    assert(crt, 'the CRT module is not loaded');
+    await open('chain-first.bas');
+    await vscode.commands.executeCommand('qbasic-nexus.runInCrt');
+    await waitFor(() => crt.getTranscriptText().includes('second got 42 hello 7')).catch((error) => {
+      throw new Error(`${error.message}; the CRT shows ${JSON.stringify(crt.getTranscriptSnapshot())}`);
+    });
+  });
+
   const out = process.env.QBNX_TEST_RESULTS;
   if (out) fs.writeFileSync(out, JSON.stringify(results, null, 2));
   const failed = results.filter((r) => !r.ok);

@@ -765,3 +765,178 @@ $CONSOLE:ONLY
 PRINT "one": _DEST 0: PRINT "hidden": COLOR 3: _DEST _CONSOLE: PRINT "two"
 SYSTEM
 => "one\ntwo\n"
+
+## erase1-24
+ON ERROR GOTO h
+REDIM d(5): d(1) = 1: ERASE d: PRINT "a": PRINT d(1): PRINT "b": d(1) = 2: PRINT "c": PRINT UBOUND(d): PRINT LBOUND(d)
+REDIM d(3): PRINT d(1); UBOUND(d)
+n = 4: DIM e(n): e(2) = 5: ERASE e: PRINT e(2): PRINT "x"
+DIM s(4): s(2) = 5: ERASE s: PRINT s(2); UBOUND(s)
+REDIM t$(3): ERASE t$: PRINT t$(1): PRINT "y": ERASE t$: PRINT "z"
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+=> "a\nerr 9 \nb\nerr 9 \nc\nerr 9 \nerr 9 \n 0  3 \nerr 9 \nx\n 0  4 \nerr 9 \ny\nz\n"
+
+## erase2-24
+ON ERROR GOTO h
+REDIM SHARED d(5): d(1) = 1: p: PRINT d(1): PRINT "m": q d(): PRINT UBOUND(d)
+REDIM k(3) AS LONG: q2 k(): PRINT UBOUND(k): k(1) = 3: PRINT "after": PRINT k(1)
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+SUB p: ERASE d: END SUB
+SUB q (z()): PRINT "in q": REDIM z(9): END SUB
+SUB q2 (z() AS LONG): ERASE z: END SUB
+=> "err 9 \nm\nin q\n 9 \nerr 9 \nerr 9 \nafter\nerr 9 \n"
+
+## byref1-24
+DIM SHARED g AS STRING
+g = "one": t g: PRINT g
+SYSTEM
+SUB t (x$): g = "changed": PRINT x$: x$ = x$ + "!": PRINT g; x$: END SUB
+=> "changed\nchanged!changed!\nchanged!\n"
+
+## byref2-24
+DIM SHARED g AS LONG
+g = 1: t g: PRINT g
+SYSTEM
+SUB t (x&): g = 5: PRINT x&: x& = x& + 1: PRINT g; x&: END SUB
+=> " 5 \n 6  6 \n 6 \n"
+
+## sadd-24
+s$ = "HELLO": a& = SADD(s$): PRINT PEEK(a&); PEEK(a& + 4); a& > 0
+DEF SEG = VARSEG(s$): PRINT PEEK(SADD(s$)): POKE SADD(s$), 74: PRINT s$
+x% = 258: DEF SEG = VARSEG(x%): PRINT PEEK(VARPTR(x%)); PEEK(VARPTR(x%) + 1): POKE VARPTR(x%), 5: PRINT x%
+SYSTEM
+=> " 72  79 -1 \n 72 \nJELLO\n 2  1 \n 261 \n"
+
+## rnd1-24
+FOR r = 1 TO 40
+v&& = (v&& * 31 + 77777 + r) MOD 1000000007: PRINT v&&;
+NEXT
+SYSTEM
+=> " 77778  2488897  77233584  394318834  223962028  942900694  229999925  130075599  32421348  5139577  159404688  941623268  190399797  902471645  976697667  277705518  608949192  877503362  202682691  283240918  780545992  197003096  107173846  322467051  996556225  893319982  692996419  482966893  972051358  133669678  143837668  459045348  230483870  145077711  497486820  422168983  87315877  706870002  913046893  304531260 "
+
+## rnd2-24
+v&& = 790334401: FOR r = 1000001 TO 1000020
+PRINT v&& * 31 + r; : x&& = v&& * 31 + r: PRINT x&&; : d# = v&& + r: PRINT d#; (v&& + r) MOD 1000
+v&& = v&& + 1234567
+NEXT
+SYSTEM
+=> " 2.450137E+10  24501366784  791334400  400 \n 2.453964E+10  24539637760  792568960  960 \n 2.457791E+10  24577908736  793803520  520 \n 2.461618E+10  24616179712  795038080  80 \n 2.465445E+10  24654452736  796272640  640 \n 2.469272E+10  24692723712  797507264  264 \n 2.473099E+10  24730994688  798741824  824 \n 2.476927E+10  24769267712  799976384  384 \n 2.480754E+10  24807538688  801210944  944 \n 2.484581E+10  24845809664  802445504  504 \n 2.488408E+10  24884080640  803680064  64 \n 2.492235E+10  24922353664  804914624  624 \n 2.496062E+10  24960624640  806149184  184 \n 2.49989E+10  24998895616  807383744  744 \n 2.503717E+10  25037168640  808618368  368 \n 2.507544E+10  25075439616  809852928  928 \n 2.511371E+10  25113710592  811087488  488 \n 2.515198E+10  25151983616  812322048  48 \n 2.519025E+10  25190254592  813556608  608 \n 2.522853E+10  25228525568  814791168  168 \n"
+
+## rnd3-24
+l& = 790334401: FOR r = 1000001 TO 1000020
+x& = l& + r: d# = l& * r - 7: PRINT x&; d#; (l& + r) MOD 1000; (l& - r) \ 3
+l& = l& + 1234567
+NEXT
+SYSTEM
+=> " 791334400  790335185747968  400  263111466 \n 792568960  791570525716480  960  263522986 \n 793803520  792805865684992  520  263934506 \n 795038080  794041272762368  80  264346026 \n 796272640  795276612730880  640  264757546 \n 797507264  796512019808256  264  265169088 \n 798741824  797747426885632  824  265580608 \n 799976384  798982766854144  384  265992128 \n 801210944  800218173931520  944  266403648 \n 802445504  801453513900032  504  266815168 \n 803680064  802688920977408  64  267226688 \n 804914624  803924260945920  624  267638208 \n 806149184  805159668023296  184  268049728 \n 807383744  806395007991808  744  268461248 \n 808618368  807630482178048  368  268872789 \n 809852928  808865889255424  928  269284309 \n 811087488  810101229223936  488  269695829 \n 812322048  811336636301312  48  270107349 \n 813556608  812572043378688  608  270518869 \n 814791168  813807450456064  168  270930389 \n"
+
+## defseg-24
+x% = 258: PRINT PEEK(VARPTR(x%)): s$ = "ABC": PRINT PEEK(SADD(s$)); VARSEG(s$) = VARSEG(x%)
+SYSTEM
+=> " 2 \n 65 -1 \n"
+
+## dyn1-24
+REM $DYNAMIC
+DIM a(5): a(1) = 3: ON ERROR GOTO h: ERASE a: PRINT a(1): PRINT "s"
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+=> "err 9 \ns\n"
+
+## dyn2-24
+CONST n = 4
+DIM a(n) AS LONG, b(1 TO n * 2) AS STRING: a(2) = 5: b(8) = "x": ON ERROR GOTO h: ERASE a, b: PRINT a(2); "["; b(8); "]"; UBOUND(b)
+u: u: m% = 3: v m%
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+SUB u
+DIM c(3): c(1) = c(1) + 1: PRINT c(1): ERASE c: PRINT c(1); UBOUND(c)
+END SUB
+SUB v (k%)
+DIM c(k%): c(1) = 9: ERASE c: PRINT "v": PRINT c(1): PRINT "w"
+STATIC s(3): s(1) = 5: ERASE s: PRINT s(1)
+END SUB
+=> " 0 [err 9 \n 1 \nerr 9 \n 1 \nerr 9 \nv\nerr 9 \nw\nerr 9 \n"
+
+## cmp1-24
+l& = 16777217: s = 16777216: PRINT l& = s; l& > s; l& / s; l& - s; l& + .5; l& * 1.5; l& / 3!; l& - 16777216!
+i% = 32767: s = .1: d# = i% * s: PRINT d#: d# = l& * s: PRINT d#: d# = l& / s: PRINT d#
+u~& = 4294967295: s = 1: d# = u~& - s: PRINT d#: d# = u~& * s: PRINT d#
+q~&& = 18446744073709551615: d# = q~&& - s: PRINT d#: PRINT q~&& * s
+t! = l& + i%: PRINT t!: d# = (l& + i%) * s: PRINT d#: d# = s * (l& + i%): PRINT d#
+d# = l& ^ s: PRINT d#: d# = l& \ s: PRINT d#
+SYSTEM
+=> "-1  0  1  0  1.677722E+07  2.516583E+07  5592406  1 \n 3276.699951171875 \n 1677721.625 \n 167772160 \n 4294967296 \n 4294967296 \n 1.844674407370955D+19 \n 1.844674E+19 \n 1.680998E+07 \n 16809984 \n 16809984 \n 16777217 \n 16777217 \n"
+
+## cmp2-24
+RANDOMIZE 5: DIM l AS LONG, r AS SINGLE, q AS _INTEGER64
+FOR k = 1 TO 200
+l = RND * 2000000000: r = RND * 1000: q = RND * 1D+15
+s# = s# + l * r: s# = s# + l / r: s# = s# + (l - r): s# = s# + q / r: s# = s# + q * r - l: x& = l + r: s# = s# + x&: z = z + l: s# = s# + z
+NEXT: PRINT s#; z
+SYSTEM
+=> " 4.111086714413063D+19  2.105937E+11 \n"
+
+## erb-24
+CONST n = 4, m = -2
+DIM a(-2 TO 3), b(m TO n), c((3)), d(2 + 1), e(3.4), f(n, 2), g(&H3), i(3%)
+ON ERROR GOTO h
+ERASE a: PRINT "a": PRINT a(1)
+ERASE b: PRINT "b": PRINT b(1)
+ERASE c: PRINT "c": PRINT c(1)
+ERASE d: PRINT "d": PRINT d(1)
+ERASE e: PRINT "e": PRINT e(1)
+ERASE f: PRINT "f": PRINT f(1, 1)
+ERASE g: PRINT "g": PRINT g(1)
+ERASE i: PRINT "i": PRINT i(1)
+x(2) = 5: ERASE x: PRINT "x": PRINT x(2)
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+=> "a\n 0 \nb\n 0 \nc\n 0 \nd\nerr 9 \ne\n 0 \nf\n 0 \ng\n 0 \ni\n 0 \nx\n 0 \n"
+
+## erb3-24
+ON ERROR GOTO h
+COMMON SHARED w(): DIM w(3): ERASE w: PRINT "w": PRINT w(1)
+t
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+SUB t STATIC
+DIM c(3): ERASE c: PRINT "c": PRINT c(1)
+y(2) = 4: ERASE y: PRINT "y": PRINT y(2)
+END SUB
+=> "w\nerr 9 \nc\n 0 \ny\n 0 \n"
+
+## mid0-24
+ON ERROR GOTO h
+t$ = "abcdef": MID$(t$, 0, 1) = "q": PRINT t$: MID$(t$, 0, 3) = "xyz": PRINT t$
+t$ = "abcdef": MID$(t$, -1, 5) = "uvwxyz": PRINT t$: MID$(t$, 0) = "123": PRINT t$
+MID$(t$, 7) = "q": PRINT t$: MID$(t$, 3, -1) = "q": PRINT t$: MID$(t$, 6, 5) = "QQQ": PRINT t$
+e$ = "": MID$(e$, 1) = "q": PRINT e$: MID$(t$, -5, 2) = "ZZZ": PRINT t$
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+=> "abcdef\nyzcdef\nwxydef\n23ydef\n23ydef\n23ydef\n23ydeQ\n\n23ydeQ\n"
+
+## sharedscope-24
+DIM i AS INTEGER, n$
+i = 7: n$ = "main"
+one: two: one
+three: PRINT i; n$
+SYSTEM
+SUB one
+SHARED n$, i AS INTEGER
+n$ = n$ + "+": i = i + 1
+END SUB
+SUB two
+n$ = "own": i = 50: PRINT i; n$
+END SUB
+SUB three
+PRINT "["; n$; "]"; i
+END SUB
+=> " 50 own\n[] 0 \n 9 main++\n"
+
+## instrrev0-24
+s$ = "a,bb,,c": PRINT _INSTRREV(s$, ""); _INSTRREV("", "")
+FOR i& = -1 TO 9: PRINT _INSTRREV(i&, s$, "");: NEXT: PRINT
+SYSTEM
+=> " 7  0 \n 7  7  0  1  2  3  4  5  6  7  7 \n"

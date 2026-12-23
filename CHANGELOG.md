@@ -2,6 +2,26 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [Unreleased]
+
+### ✨ New Features
+
+- **`RUN "file"` and `CHAIN "file"` work in the Retro CRT** for programs in the same folder or below it. `CHAIN` keeps the screen and passes the `COMMON` variables, and both keep the files that were written.
+
+### 🐛 Bug Fixes
+
+- **`SHARED` inside a `SUB` counts only there.** Another `SUB` with a variable of the same name changed the one of the main program.
+- **`ERASE` frees a dynamic array**: using it before the next `REDIM` is error 9. `$DYNAMIC` and `$STATIC` count.
+- **A whole number is rounded to a SINGLE before it meets one**, so `LONG` and `_INTEGER64` values above 16777216 give the same sums as in QB64.
+- **`SADD` and `VARSEG` work for text**, and `PEEK` reaches variables without `DEF SEG`.
+- **One-line `SUB`s see changes to the variable of the caller** at once.
+- **`MID$(a$, 0) = b$`** and other starts before the text leave out that part instead of raising error 5.
+- **`_INSTRREV` with an empty search text** gives the position that QB64 gives.
+
+### 📝 Documentation
+
+- The compiler path setting names QB64, QB64-PE and forks built from them.
+
 ## [2.0.3] - 2026-12-23
 
 ### 🐛 Bug Fixes

@@ -821,6 +821,17 @@ test('Rapid compilation', () => {
   console.log(`  ℹ️  50 compilations in ${elapsed}ms (${elapsed/50}ms avg)`);
 });
 
+test('$DYNAMIC may stand on any line', () => {
+  const programs = [
+    "SELECT CASE x\n'$DYNAMIC\nCASE 0\nPRINT 1\nEND SELECT",
+    'IF 1 THEN\nREM $DYNAMIC\nPRINT 1\nEND IF',
+    "TYPE t\n'$STATIC\nx AS LONG\nEND TYPE",
+    "x = 1 ' $DYNAMIC\nPRINT x",
+    "'$DYNAMIC\nSUB a\n'$STATIC\nPRINT 2\nEND SUB",
+  ];
+  for (const program of programs) new InternalTranspiler().transpile(program, 'node');
+});
+
 test('Large code transpile', () => {
   const lines = [];
   for (let i = 0; i < 100; i++) {

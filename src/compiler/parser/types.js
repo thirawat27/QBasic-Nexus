@@ -46,6 +46,7 @@ _parseDim(options = {}) {
       if (!id) break;
 
       const name = id.value;
+      const isKnownArray = this._hasVar(name) && this._getVarMetadata(name)?.kind === 'array';
       this._addVar(name);
       const storageName = this._resolveStorageName(name);
       if (isShared) this.sharedVars.add(name);
@@ -53,6 +54,7 @@ _parseDim(options = {}) {
       const dimensions = this._parseOptionalDimensions();
       const typeSpec = commonType || this._parseDeclaredTypeSpec(name);
       const metadata = this._getTypeMetadata(typeSpec, dimensions.length > 0);
+      if (options.isCommon && dimensions.length > 0) (this.commonArrays ??= new Set()).add(name);
 
       if (metadata) {
         if (isShared && this.scopeMetadata[0]) {
@@ -67,10 +69,26 @@ _parseDim(options = {}) {
       );
 
       this._noteModuleVariable(storageName, dimensions.length > 0 ? null : initializer);
-      const value = dimensions.length > 0 ? this._makeArrayExpression(typeSpec, dimensions) : initializer;
-      if (this._isStaticStorage(storageName)) this._emit(`if (${storageName} === undefined) ${storageName} = ${value};`);
-      else this._emit(`var ${storageName} = ${value};`);
+      const isDynamic =
+        this.commonArrays?.has(name) || this.hasDynamicArrays || dimensions.some(({ isConst }) => !isConst) ||
+        Boolean(this.currentProcedure && !this.currentProcedure.isStatic);
+      const value = dimensions.length > 0 ? this._markDynamic(this._makeArrayExpression(typeSpec, dimensions), isDynamic) : initializer;
+      // `DIM list(5)` before `COMMON list()` made the array already.
+      if (options.isCommon && isKnownArray && dimensions.length > 0) this._emitCommon(name, storageName);
+      else {
+        if (this._isStaticStorage(storageName)) this._emit(`if (${storageName} === undefined) ${storageName} = ${value};`);
+        else this._emit(`var ${storageName} = ${value};`);
+        if (options.isCommon) this._emitCommon(name, storageName);
+      }
     } while (this._matchPunc(','));
+  },
+
+/** Takes the value that the program before gave with CHAIN, if there is one. */
+_emitCommon(name, storageName) {
+    const metadata = this._getVarMetadata(name);
+    const given = `_qbCommon(${storageName}, () => ${storageName})`;
+    const spec = metadata?.kind === 'scalar' ? this._metadataToRuntimeLiteral(metadata) : null;
+    this._emit(`${storageName} = ${spec ? `_coerceTypedValue(${spec}, ${given})` : given};`);
   },
 
 _parseConst() {
@@ -122,12 +140,12 @@ _parseRedim() {
         const isPreserved = preserve && this._hasVar(name);
         if (isPreserved || isRedeclaring) {
           const next = isPreserved
-            ? this._makePreservedArrayExpression(storageName, typeSpec, dimensions)
-            : this._makeArrayExpression(typeSpec, dimensions);
+            ? this._markDynamic(this._makePreservedArrayExpression(storageName, typeSpec, dimensions))
+            : this._markDynamic(this._makeArrayExpression(typeSpec, dimensions));
           this._emit(`${storageName} = ${this.hasArrayParams ? `_redimInPlace(${storageName}, ${next})` : next};`);
         } else {
           this._addVar(name);
-          this._emit(`var ${storageName} = ${this._makeArrayExpression(typeSpec, dimensions)};`);
+          this._emit(`var ${storageName} = ${this._markDynamic(this._makeArrayExpression(typeSpec, dimensions))};`);
         }
       } else {
         const initializer = this._getTypeInitializer(typeSpec, false);
@@ -307,6 +325,12 @@ _parseDefType(_type) {
     ].join(', ')})`;
   },
 
+  /** Only ERASE treats dynamic arrays in another way. */
+  _markDynamic(code, isDynamic = true) {
+    this.hasErase ??= this.tokens.some(({ value }) => value === 'ERASE');
+    return isDynamic && this.hasErase ? `_dynamicArray(${code})` : code;
+  },
+
   _makePreservedArrayExpression(storageName, typeSpec, dimensions) {
     return `_redimArrayPreserve(${[
       storageName,
@@ -337,6 +361,12 @@ _parseDefType(_type) {
     }
   },
 
+/** One number or CONST from `start` on: the size of an array that is not dynamic. */
+_isPlainBound(start) {
+    const words = this.tokens.slice(start, this.pos).filter(({ value }) => !['(', ')', '-'].includes(value));
+    return words.length === 1 && Boolean(this.exprType?.isConst);
+  },
+
 _parseOptionalDimensions() {
     const dimensions = [];
 
@@ -345,9 +375,13 @@ _parseOptionalDimensions() {
     }
 
     do {
+      const start = this.pos;
       const firstBound = this._parseExpr();
+      let isConst = this._isPlainBound(start);
       if (this._matchKw('TO')) {
+        const upperStart = this.pos;
         const upperBound = this._parseExpr();
+        isConst &&= this._isPlainBound(upperStart);
         this._validateDimensionDescriptor(firstBound, upperBound);
         dimensions.push({
           lower: firstBound,
@@ -359,6 +393,7 @@ _parseOptionalDimensions() {
           upper: firstBound,
         });
       }
+      dimensions.at(-1).isConst = isConst;
     } while (this._matchPunc(','));
     this._matchPunc(')');
 

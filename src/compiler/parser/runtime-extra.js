@@ -84,7 +84,7 @@ function _xInstrRev(start, text, find) {
   if (typeof text !== 'string' || typeof find !== 'string') _xFail(13);
   const from = _qbBankersRound(start);
   if (!text) return 0;
-  if (!find) return from > 0 ? Math.min(from, text.length) : text.length;
+  if (!find) return from > 0 ? Math.min(from - 1, text.length) : text.length;
   return text.lastIndexOf(find, from > 0 ? from - 1 : Infinity) + 1;
 }
 function _xStrCmp(left, right) {
@@ -102,9 +102,14 @@ function _xToStr(value, type, digits) {
 //# midAssign
 function _midAssign(target, start, length, replacement) {
   const text = String(target);
-  const from = _qbBankersRound(start) - 1;
-  const size = Math.min(length === undefined ? Infinity : _qbBankersRound(length), replacement.length, text.length - from);
-  if (from < 0) _xFail(5);
+  let from = _qbBankersRound(start) - 1;
+  let size = Math.min(length === undefined ? Infinity : _qbBankersRound(length), replacement.length);
+  if (from < 0) { // the part before the text is left out
+    size += from;
+    replacement = replacement.slice(-from);
+    from = 0;
+  }
+  size = Math.min(size, text.length - from);
   if (from >= text.length || size <= 0) return text;
   return text.slice(0, from) + replacement.slice(0, size) + text.slice(from + size);
 }
@@ -697,7 +702,8 @@ function _xOpenMode(mode) {
 //# addresses
 // VARSEG and VARPTR: each variable gets a place of its own in the memory.
 const _xAddresses = new Map();
-let _xNextAddress = 0x20000;
+let _xNextAddress = 0x20010;
+_defSegDefault = _defSegBase = 0x20000;
 function _xAddress(key, createBlock) {
   let entry = _xAddresses.get(key);
   if (!entry) {
@@ -729,17 +735,28 @@ const _xPointers = [];
 function _xOffset(key, createBlock, elementBlock) {
   return _QB_ADDRESSES + _xAddress(key, createBlock).base + _xAddressOffset(key, createBlock, elementBlock);
 }
-/** _OFFSET(text$): the characters, for as long as the text keeps its length. */
-function _xTextOffset(key, read, write) {
-  const length = read().length;
+/** The place of the characters of text$; one that grows gets room to spare. */
+function _xTextAddress(key, read, write) {
+  const { length } = read();
   const known = _xAddresses.get(key);
-  if (known && known.block.SIZE !== length) {
+  if (known && known.block.SIZE < length) {
     _xAddresses.delete(key);
     _qbMemoryRegions.splice(_qbMemoryRegions.indexOf(known), 1);
   }
-  const cells = () => _memCells(1, length, (cell) => read()[cell] ?? '\0',
-    (cell, data) => write(read().slice(0, cell) + data + read().slice(cell + 1)));
-  return _QB_ADDRESSES + _xAddress(key, cells).base;
+  const cells = () => _memCells(1, known ? length * 2 : length, (cell) => read()[cell] ?? '\0',
+    (cell, data) => cell < read().length && write(read().slice(0, cell) + data + read().slice(cell + 1)));
+  return _xAddress(key, cells).base;
+}
+/** _OFFSET(text$) */
+function _xTextOffset(key, read, write) {
+  return _QB_ADDRESSES + _xTextAddress(key, read, write);
+}
+/** SADD(text$): counted from the segment that VARSEG(text$) gives. */
+function _xSadd(key, read, write) {
+  return _xTextAddress(key, read, write) - 0x20000;
+}
+function _xTextSegment() {
+  return 0x2000;
 }
 /** _MEM(offset, size): a part of the memory behind an _OFFSET. */
 function _xMemAt(offset, size) {

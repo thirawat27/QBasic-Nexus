@@ -1021,7 +1021,7 @@ module.exports = {
         if ((value === 'SUB' || value === 'FUNCTION') && procedure && before !== 'DECLARE') {
           Object.assign(procedure, { uses: new Set(), calls: [] });
           owner = procedure;
-          while (tokens[i + 1] && tokens[i + 1].type !== TokenType.NEWLINE) i++;
+          while (tokens[i + 1] && tokens[i + 1].type !== TokenType.NEWLINE && tokens[i + 1].value !== ':') i++;
         }
         continue;
       }
@@ -1791,6 +1791,7 @@ const _MAIN_MEMORY_SIZE = 1024 * 1024;
 const _mainMemory = new Uint8Array(_MAIN_MEMORY_SIZE);
 const _ioPorts = new Uint8Array(65536);
 let _defSegBase = 0;
+let _defSegDefault = 0; // the segment of the variables, once one has an address
 
 function _normalizeByte(value) {
   return Math.trunc(Number(value) || 0) & 0xFF;
@@ -2023,7 +2024,7 @@ async function _wait(port, andMask, xorMask) {
 
 function _defSeg(segment) {
   if (segment === undefined || segment === null || segment === '') {
-    _defSegBase = 0;
+    _defSegBase = _defSegDefault;
     return;
   }
   _defSegBase = (_qbBankersRound(segment) & 0xFFFF) << 4;
@@ -2687,7 +2688,14 @@ function _cv(typeName, data) {
   return _convertBytes(_normalizeConversionType(typeName), data);
 }
 
-const _QB_ARRAY_BOUNDS = Symbol('qbArrayBounds');
+const _QB_ARRAY_BOUNDS = Symbol.for('qbArrayBounds');
+const _QB_IS_DYNAMIC = Symbol.for('qbIsDynamic');
+
+/** An array of REDIM, or of DIM with a size that is worked out: ERASE frees it. */
+function _dynamicArray(array) {
+  Object.defineProperty(array, _QB_IS_DYNAMIC, { value: true, configurable: true });
+  return array;
+}
 
 function _normalizeArrayDescriptor(descriptor, fallbackLower = 0) {
   if (descriptor && typeof descriptor === 'object' && !Array.isArray(descriptor)) {
@@ -2863,6 +2871,7 @@ function _redimInPlace(array, next) {
   array.length = 0;
   const own = _arrayBounds(next);
   if (own) for (let index = own[0].lower; index <= own[0].upper; index++) array[index] = next[index];
+  if (next[_QB_IS_DYNAMIC]) _dynamicArray(array);
   return _setArrayBounds(array, own);
 }
 
@@ -2909,8 +2918,10 @@ function _qbArrayGet(root, ...indices) {
 }
 
 // ERASE: every element gets its first value again; the bounds stay.
+// A dynamic array has no elements and no bounds until the next REDIM.
 function _eraseArray(value, initial = 0) {
   if (!Array.isArray(value)) return [];
+  if (value[_QB_IS_DYNAMIC]) return _redimInPlace(value, _dynamicArray([]));
   const reset = (items) => {
     for (const index of Object.keys(items)) {
       if (Array.isArray(items[index])) reset(items[index]);
@@ -4388,6 +4399,21 @@ function _rightoflast$(str, delim) {
     this.output.push('');
     this.output.push(`
 let _qbStartLabel; // of RUN label
+// COMMON: how to read each variable, in order, for the program that CHAIN starts.
+const _qbCommons = [];
+function _qbCommon(value, read) {
+  _qbCommons.push(read);
+  const given = _runtime.takeCommon?.();
+  const kind = (item) => (typeof item === 'bigint' ? 'number' : typeof item);
+  return given !== undefined && kind(given) === kind(value) && Array.isArray(given) === Array.isArray(value) ? given : value;
+}
+async function _qbRunProgram(type, name) {
+  if (!_runtime.loadProgram) throw new Error(type + ' of another program works only in the Retro CRT.');
+  const program = await _runtime.loadProgram(name);
+  if (!program) throw _qbMakeRuntimeError(53, undefined, _currentSourceLine);
+  if (program.error) throw new Error(program.name + ': ' + program.error);
+  throw { type, program, common: type === 'CHAIN' ? _qbCommons.map((read) => read()) : [] };
+}
 (async () => {
 try {
 _qbRestart: while (true) {
@@ -4403,14 +4429,14 @@ await (async () => { // with new variables at each RUN
   if (e && e.type === "RUN" && e.restart) {
     _restore();
     _closeAll();
+    _qbCommons.length = 0;
     _qbStartLabel = e.label;
     continue _qbRestart;
   }
-  if (e && e.type === "RUN" && e.program !== undefined) {
-    throw new Error("RUN with an external program is not supported by the internal compiler runtime.");
-  }
-  if (e && e.type === "CHAIN") {
-    throw new Error("CHAIN is not supported by the internal compiler runtime.");
+  if (e?.program) {
+    _closeAll();
+    _runtime.startProgram(e.program, e.common, e.type === "CHAIN");
+    break _qbRestart;
   }
   throw e;
 }
@@ -4573,8 +4599,14 @@ break _qbRestart;
 
   /** Skips what separates statements: line breaks and colons. */
   _skipNewlines() {
-    while (this._check(TokenType.NEWLINE) || this._matchPunc(':')) {
-      if (this._check(TokenType.NEWLINE)) this._advance();
+    while (true) {
+      const word = this.tokens[this.pos]?.value;
+      // A comment for BASIC, so it may stand anywhere, also before the first CASE.
+      if (word === '$DYNAMIC' || word === '$STATIC') {
+        this.hasDynamicArrays = word === '$DYNAMIC';
+        this._advance();
+      } else if (this._check(TokenType.NEWLINE)) this._advance();
+      else if (!this._matchPunc(':')) return;
     }
   },
 

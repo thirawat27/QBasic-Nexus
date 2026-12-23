@@ -62,7 +62,7 @@ function run(source, folder) {
 
 async function main() {
   const programs = readPrograms();
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qbnexus-results-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qbasic-nexus-results-'));
   let next = 0;
   let passed = 0;
   let failed = 0;

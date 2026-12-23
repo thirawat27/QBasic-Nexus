@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const Module = require('module');
+const os = require('os');
 const path = require('path');
 const vm = require('vm');
 const {
@@ -200,7 +201,7 @@ function loadWebviewManager(options = {}) {
 }
 
 /** Runs the real CRT runtime with a minimal DOM and records what it draws. */
-function loadCrtRuntime() {
+function loadCrtRuntime(extension = null) {
   const drawn = [];
   const WIDTH = 320;
   const HEIGHT = 200;
@@ -241,6 +242,7 @@ function loadCrtRuntime() {
   }
   const createElement = () => ({
     style: {},
+    dataset: {},
     children: [],
     addEventListener() {},
     setAttribute() {},
@@ -252,10 +254,13 @@ function loadCrtRuntime() {
   const elements = { screen: createElement(), monitor: createElement(), 'gfx-layer': createElement() };
   const frames = [];
   const listeners = [];
+  const receive = (data) => listeners.forEach((listener) => listener({ data }));
   // The extension answers a request for a file; here the folder of the program is empty.
-  const postMessage = ({ type, id }) => {
-    if (type !== 'read_file') return;
-    queueMicrotask(() => listeners.forEach((listener) => listener({ data: { type: 'file_data', id, data: null } })));
+  const postMessage = (message) => {
+    if (extension) extension(message, receive);
+    else if (message.type === 'read_file') {
+      queueMicrotask(() => receive({ type: 'file_data', id: message.id, data: null }));
+    }
   };
   const sandbox = {
     console: { log() {}, warn() {}, error() {} },
@@ -328,6 +333,59 @@ async function runInCrt(source, setup = () => {}) {
   await vm.runInContext(new Transpiler().transpile(source, 'web'), sandbox);
   return printed;
 }
+
+test('RUN and CHAIN start another program of the folder', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'qbasic-nexus-chain-'));
+  const { WebviewManager } = loadWebviewManager();
+  WebviewManager._programFolder = folder;
+  const programs = {
+    'first.bas': `COMMON a, b$, c() AS INTEGER, z AS LONG
+a = 1.5: b$ = "hey": REDIM c(3) AS INTEGER: c(2) = 7: z = 99
+OPEN "log.txt" FOR OUTPUT AS #1: PRINT #1, "one": CLOSE
+LOCATE 5, 5: PRINT "kept";
+CHAIN "SECOND.EXE"`,
+    'second.bas': `COMMON p, q$, r() AS INTEGER, s AS LONG
+OPEN "log.txt" FOR INPUT AS #1: LINE INPUT #1, l$: CLOSE
+OPEN "result.txt" FOR OUTPUT AS #1
+PRINT #1, l$; p; q$; r(2); UBOUND(r); s; CSRLIN; POS(0); CHR$(SCREEN(5, 5))
+CLOSE
+RUN "third"`,
+    'third.bas': `COMMON p
+ON ERROR GOTO missing
+RUN "nothing.bas"
+RUN "../outside.bas"
+ON ERROR GOTO 0
+OPEN "result.txt" FOR APPEND AS #1: PRINT #1, p; CSRLIN; e$: CLOSE
+RUN "broken"
+missing: e$ = e$ + STR$(ERR): RESUME NEXT`,
+    'broken.bas': 'IF THEN',
+  };
+  try {
+    for (const [name, code] of Object.entries(programs)) fs.writeFileSync(path.join(folder, name.toLowerCase()), code);
+    let message = '';
+    const { runtime, sandbox } = loadCrtRuntime(({ type, id, name }, receive) => {
+      const panel = { webview: { postMessage: async (data) => receive(data) } };
+      if (type === 'load_program') WebviewManager._sendProgram({ id, name: name.toLowerCase() }, panel);
+      if (type === 'read_file') WebviewManager._sendProgramFile({ id, name }, panel);
+    });
+    Object.assign(sandbox, { setTimeout, clearTimeout, performance });
+    const failed = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('The programs did not end')), 10000);
+      runtime.error = (text) => {
+        message = text;
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    await vm.runInContext(new Transpiler().transpile(programs['first.bas'], 'web'), sandbox);
+    await failed;
+    assert(message.startsWith('broken.bas: '), `Unexpected error: ${message}`);
+    const result = runtime.readWholeFile('result.txt').split('\r\n');
+    assertEqualLists(result, ['one 1.5 hey 7  3  99  5  9 k', ' 0  1  53 53', '']);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
 
 test('Loops that wait for a key let the key in', async () => {
   const waiting = [

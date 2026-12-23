@@ -1365,6 +1365,7 @@ module.exports = {
     );
 
     const declarations = this.currentProcedure.declarations || [];
+    this._forgetShared();
     this.currentProcedure = savedProcedure;
     this.currentFunction = savedFunction;
     this._exitScope();

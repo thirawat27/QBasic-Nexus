@@ -293,8 +293,12 @@ _parseCompare() {
   /** Parses the right side of `op` and joins it to `left`. */
   _parseBinary(left, op, parseRight) {
     const leftType = this.exprType;
-    const right = this[parseRight]();
+    let right = this[parseRight]();
     const type = this._binaryType(leftType, this.exprType, op);
+    // As in C, a whole number becomes a SINGLE before it meets one.
+    if (type?.name === 'f32' && !type.isConst && !type.isWide && '+-*/'.includes(op)) {
+      [left, right] = this._comparisonOperands(left, right, leftType, this.exprType);
+    }
     this.exprType = type;
     const code = this._optimizeBinOp(left, right, op);
     if (!NUMBER_CODE.test(code)) return this._wrapResult(code, type, op, left, right);

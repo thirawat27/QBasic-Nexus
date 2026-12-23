@@ -257,10 +257,11 @@ module.exports = {
       this._matchPunc(')');
       return `_xPointer(() => ${value})`;
     }
-    if (upper === '_OFFSET' && this._typeOfVariableAt(start) === 'string') {
-      const target = this._parseAssignableTarget({ contextLabel: '_OFFSET' });
+    if (['_OFFSET', 'SADD', 'VARSEG'].includes(upper) && this._typeOfVariableAt(start) === 'string') {
+      const target = this._parseAssignableTarget({ contextLabel: upper });
       this._matchPunc(')');
-      return `_xTextOffset(${JSON.stringify(target.targetExpr)}, () => ${target.targetExpr}, (_v) => { ${target.targetExpr} = _v; })`;
+      if (upper === 'VARSEG') return '_xTextSegment()';
+      return `${upper === 'SADD' ? '_xSadd' : '_xTextOffset'}(${JSON.stringify(target.targetExpr)}, () => ${target.targetExpr}, (_v) => { ${target.targetExpr} = _v; })`;
     }
     const element = this._parseMemArgument('_MEM');
     if (!element) return null;

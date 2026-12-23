@@ -345,7 +345,7 @@
                         "null"
                     ],
                     "default": null,
-                    "markdownDescription": "Full path to your **QB64** executable.\n\n**Examples:**\n- Windows: `C:\\QB64\\qb64.exe`\n- macOS: `/Applications/QB64/qb64`\n- Linux: `~/qb64/qb64`\n\nLeave empty for auto-detection.",
+                    "markdownDescription": "Full path to the executable of **QB64**, **QB64-PE** or a fork built from them.\n\n**Examples:**\n- Windows: `C:\\QB64\\qb64.exe`\n- macOS: `/Applications/QB64/qb64`\n- Linux: `~/qb64/qb64`\n\nLeave empty for auto-detection.",
                     "scope": "machine"
                 },
                 "qbasic-nexus.compilerArgs": {

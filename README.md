@@ -1225,7 +1225,8 @@ These need the real compiler. Use **Compile & Run** with QB64 or QB64-PE for the
 
 - `_OPENCLIENT`, `_OPENHOST` and `_OPENCONNECTION` do not open real connections
 - `DECLARE LIBRARY` cannot call C libraries
-- `RUN` and `CHAIN` of another program file are not available
+- `RUN "file"` and `CHAIN "file"` start another `.bas` program in the Retro CRT, from the folder of your program or below it. `CHAIN` keeps the screen and passes the `COMMON` variables. The generated terminal program cannot start another one
+- After an error with `RESUME NEXT`, the statement that failed is left out as a whole. QB64 still finishes it with 0 or an empty text
 - `_FLOAT` has the precision of a `DOUBLE`
 - Text in the source is Unicode, so a letter such as `ก` counts as one character, not as its UTF-8 bytes
 - Fonts opened with `_LOADFONT` have no effect when a program runs in the terminal

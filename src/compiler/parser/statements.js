@@ -280,6 +280,8 @@ const STATEMENT_DISPATCH = Object.freeze({
   BSAVE: (parser) => parser._parseHelperCall('await _xBsave'),
   BLOAD: (parser) => parser._parseHelperCall('await _xBload'),
   // The console takes the output where it is a window of its own.
+  $DYNAMIC: (parser) => { parser._advance(); parser.hasDynamicArrays = true; },
+  $STATIC: (parser) => { parser._advance(); parser.hasDynamicArrays = false; },
   '$CONSOLE:ONLY': (parser) => {
     parser._advance();
     parser._emit('_runtime.consoleOnly?.();');
@@ -502,7 +504,10 @@ _parseStatement() {
       if (isArray) this._matchPunc(')');
       const isUnknown = !isArray && !this.scopes[0].has(id.value);
       if (isUnknown) this._declareForModule(id.value, this._parseDeclaredTypeSpec(id.value));
-      this.sharedVars.add(id.value);
+      if (!this.sharedVars.has(id.value)) {
+        this.sharedVars.add(id.value);
+        if (this.currentProcedure) (this.currentProcedure.shared ??= []).push(id.value);
+      }
       if (this._matchKw('AS')) {
         // Skip the type name (it may be several words, e.g. _UNSIGNED LONG).
         while (
@@ -513,6 +518,11 @@ _parseStatement() {
         }
       }
     } while (this._matchPunc(','));
+  },
+
+  /** SHARED counts only in the procedure that has it. */
+  _forgetShared() {
+    for (const name of this.currentProcedure?.shared || []) this.sharedVars.delete(name);
   },
 
   /** SHARED names a variable that the module itself has not used so far. */
@@ -646,6 +656,7 @@ _parseEnd() {
       this._decIndent();
       this._emit('} // END IF/SELECT');
     } else if (this._matchKw('SUB')) {
+      this._forgetShared();
       this.currentProcedure = null;
       this._exitScope();
       this._decIndent();
@@ -655,6 +666,7 @@ _parseEnd() {
         this._emit(`return ${this.currentFunction.resultVar};`);
         this.currentFunction = null;
       }
+      this._forgetShared();
       this.currentProcedure = null;
       this._exitScope();
       this._decIndent();
@@ -1122,7 +1134,7 @@ _parseDefSeg() {
 
 _parseCommon() {
     // COMMON shares variables with a CHAINed program, or SHARED with the SUBs.
-    return this._parseDim({ forceShared: this._matchKw('SHARED') });
+    return this._parseDim({ forceShared: this._matchKw('SHARED'), isCommon: true });
   },
 
 _parseStatic() {
@@ -1146,7 +1158,7 @@ _parseStatic() {
 
       const initializer =
         dimensions.length > 0
-          ? this._makeArrayExpression(typeSpec, dimensions)
+          ? this._markDynamic(this._makeArrayExpression(typeSpec, dimensions), !this.currentProcedure.isStatic)
           : this._getTypeInitializer(typeSpec, false);
 
       this._emit(
@@ -1258,7 +1270,7 @@ _parseRun() {
       this._emit(`throw {type: "RUN", restart: true, label: ${JSON.stringify(String(token.value))}};`);
     } else if (!this._isStmtEnd()) {
       const prog = this._parseExpr();
-      this._emit(`throw {type: "RUN", program: ${prog}};`);
+      this._emit(`await _qbRunProgram("RUN", ${prog});`);
     } else {
       this._emit('throw {type: "RUN", restart: true};');
     }
@@ -1267,11 +1279,7 @@ _parseRun() {
 _parseChain() {
     // CHAIN program
     const prog = this._parseExpr();
-    this._recordCompatibilityWarning(
-      'CHAIN',
-      'It is emitted as a runtime handoff object; host code must handle it.',
-    );
-    this._emit(`throw {type: "CHAIN", program: ${prog}};`);
+    this._emit(`await _qbRunProgram("CHAIN", ${prog});`);
   },
 
 /** CALL INTERRUPT(number, in, out): interrupt 33h is the mouse driver. */

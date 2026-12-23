@@ -80,6 +80,7 @@ const PRECOMPILER_WORDS = new Set(['IF', 'ELSEIF', 'ELSE', 'END', 'LET']);
 // Scanner-rule identifiers (match SCAN_RE group order).
 const RULE_WS = 1;
 const RULE_NEWLINE = 2;
+const ARRAY_MODE_RE = /^(?:(?:'|REM\b)\s*)+\$(DYNAMIC|STATIC)\b/i;
 const RULE_COMMENT = 3;
 const RULE_HEX = 4;
 const RULE_NUMBER = 5;
@@ -287,10 +288,16 @@ class Lexer {
           break;
         }
 
-        case RULE_COMMENT:
+        case RULE_COMMENT: {
           if (raw.startsWith(INCLUDE_START)) includeDepth++;
           else if (raw.startsWith(INCLUDE_END)) includeDepth--;
-          continue;
+          // `'$DYNAMIC` on a line of its own counts for the arrays after it.
+          const mode = ARRAY_MODE_RE.exec(raw)?.[1];
+          if (!mode || (count > 0 && tokens[count - 1].type !== TokenType.NEWLINE)) continue;
+          type = TokenType.KEYWORD;
+          value = `$${mode.toUpperCase()}`;
+          break;
+        }
 
         case RULE_WS:
           continue;
