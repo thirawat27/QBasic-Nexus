@@ -550,6 +550,14 @@ h: PRINT "error"; ERR: RESUME NEXT`;
   ]);
 });
 
+test('Measuring and drawing in another font keeps the cursor and the font', async () => {
+  const code = `SCREEN _NEWIMAGE(640, 400, 32): DIM p(5) AS LONG
+LOCATE 5, 7: w = _UPRINTWIDTH("hello", 0, 8): PRINT CSRLIN; POS(0); _FONT
+LOCATE 6, 7: n = _UCHARPOS("hello", p(), 0, 8): PRINT CSRLIN; POS(0); _FONT
+LOCATE 7, 7: _UPRINTSTRING (0, 300), "hello", , 0, 8: PRINT CSRLIN; POS(0); _FONT`;
+  assertEqualLists((await runInCrt(code)).split('\n').slice(0, -1), [' 5  7  16 ', ' 6  7  16 ', ' 7  7  16 ']);
+});
+
 test('_SAVEIMAGE writes a BMP with the alpha values', async () => {
   const { runtime, sandbox } = loadCrtRuntime();
   Object.assign(sandbox, { setTimeout, clearTimeout, performance });

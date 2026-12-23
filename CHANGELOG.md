@@ -2,6 +2,12 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [Unreleased]
+
+### 🐛 Bug Fixes
+
+- **`_UPRINTWIDTH`, `_UCHARPOS` and `_UPRINTSTRING` with a font no longer move the cursor** to the top left corner of the Retro CRT.
+
 ## [2.0.5] - 2026-12-23
 
 ### ✨ New Features

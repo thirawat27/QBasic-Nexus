@@ -1991,25 +1991,16 @@
   }
 
   function _uprintString(x, y, text, maxWidth, encoding, font, handle) {
-    const oldFont = statements.getFont(handle);
-    if (font !== undefined) statements.font(font, handle);
-    let string = decodeUnicode(text, encoding);
-    if (Number(maxWidth) > 0) {
-      while (string && statements.printwidth(string, handle) > Number(maxWidth)) string = string.slice(0, -1);
-    }
-    statements.printstring(x, y, string, handle);
-    if (font !== undefined) statements.font(oldFont, handle);
+    statements.withFont(font, handle, () => {
+      let string = decodeUnicode(text, encoding);
+      if (Number(maxWidth) > 0) {
+        while (string && statements.printwidth(string, handle) > Number(maxWidth)) string = string.slice(0, -1);
+      }
+      statements.printstring(x, y, string, handle);
+    });
   }
 
-  function _widthInFont(string, font) {
-    if (font === undefined) return statements.printwidth(string);
-    const oldFont = statements.getFont();
-    statements.fontheight(font);
-    statements.font(font);
-    const width = statements.printwidth(string);
-    statements.font(oldFont);
-    return width;
-  }
+  const _widthInFont = (string, font) => statements.withFont(font, undefined, () => statements.printwidth(string));
 
   const _uprintWidth = (text, encoding, font) => _widthInFont(decodeUnicode(text, encoding), font);
 

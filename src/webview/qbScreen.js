@@ -1541,6 +1541,20 @@
       resetTextRows(surface);
     }
 
+    /** Do something in another font. Unlike _FONT, this leaves the cursor where it is. */
+    function withFont(font, handle, action) {
+      if (font === undefined) return action();
+      fontOf(font, handle);
+      const surface = surfaceOf(handle);
+      const oldFont = surface.font;
+      surface.font = toInt(font);
+      try {
+        return action();
+      } finally {
+        surface.font = oldFont;
+      }
+    }
+
     const fontOf = (font, handle) => {
       const number = font === undefined ? surfaceOf(handle).font : toInt(font);
       if (!fonts.has(number) && ![8, 9, 14, 15, 16, 17].includes(number)) fail(258);
@@ -2494,6 +2508,7 @@
       getPrintMode: (handle) => surfaceOf(handle).printMode,
       printwidth: (text, handle) => textWidth(surfaceOf(handle), text),
       font: setFont,
+      withFont,
       getFont: (handle) => surfaceOf(handle).font,
       freefont,
       fontwidth: (font, handle) => fontOf(font, handle).width,
