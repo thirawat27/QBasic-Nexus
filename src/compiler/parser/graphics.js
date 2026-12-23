@@ -2,13 +2,28 @@
 'use strict';
 const { TokenType } = require('../constants');
 module.exports = {
+/** Values between commas, each of which may be left out. */
+_parseOptionalList(limit) {
+    const values = [this._parseOptionalExpr()];
+    while (values.length < limit && this._matchPunc(',')) values.push(this._parseOptionalExpr());
+    return values;
+  },
+
+/** `[STEP] (x, y)` as [x, y, isStep]. */
+_parsePoint() {
+    const isStep = this._matchKw('STEP');
+    this._matchPunc('(');
+    const x = this._parseExpr();
+    this._matchPunc(',');
+    const y = this._parseExpr();
+    this._matchPunc(')');
+    return [x, y, isStep];
+  },
+
 _parseLocate() {
-    const row = this._parseExpr();
-    let col = '1';
-    if (this._matchPunc(',')) {
-      col = this._parseExpr();
-    }
-    this._emit(`_locate(${row}, ${col});`);
+    // LOCATE [row][, [column][, [cursor][, [start][, stop]]]]
+    const args = this._parseOptionalList(5);
+    this._emit(`_locate(${args.join(', ')});`);
   },
 
 _parseColor() {
@@ -22,52 +37,30 @@ _parseColor() {
   },
 
 _parseScreen() {
-    const mode = this._parseExpr();
-    this._emit(`_screen(${mode});`);
+    // SCREEN [mode][, [colorswitch][, [activepage][, visiblepage]]]
+    this._emit(`_screen(${this._parseOptionalList(4).join(', ')});`);
   },
 
 _parseWidth() {
-    const cols = this._parseExpr();
-    let rows = '25';
-    if (this._matchPunc(',')) {
-      rows = this._parseExpr();
+    // WIDTH [columns][, rows]; the size of a file or the printer has no use here.
+    if (this._matchWord('LPRINT') || this._matchPunc('#')) {
+      this._parseOptionalList(2);
+      return;
     }
-    this._emit(`_width(${cols}, ${rows});`);
+    this._emit(`_width(${this._parseOptionalList(4).slice(0, 2).join(', ')});`);
   },
 
 _parsePset() {
-    // PSET (x, y), color or PSET STEP (x, y), color
-    const isStep = this._matchKw('STEP');
-
-    this._matchPunc('(');
-    const x = this._parseExpr();
-    this._matchPunc(',');
-    const y = this._parseExpr();
-    this._matchPunc(')');
-
-    let color = 'undefined';
-    if (this._matchPunc(',')) {
-      color = this._parseExpr();
-    }
-
+    // PSET [STEP] (x, y)[, color]
+    const [x, y, isStep] = this._parsePoint();
+    const color = this._matchPunc(',') ? this._parseOptionalExpr() : 'undefined';
     this._emit(`await _pset(${x}, ${y}, ${color}, ${isStep});`);
   },
 
 _parsePreset() {
-    // PRESET (x, y), color or PRESET STEP (x, y), color
-    const isStep = this._matchKw('STEP');
-
-    this._matchPunc('(');
-    const x = this._parseExpr();
-    this._matchPunc(',');
-    const y = this._parseExpr();
-    this._matchPunc(')');
-
-    let color = 'undefined'; // Runtime handles default
-    if (this._matchPunc(',')) {
-      color = this._parseExpr();
-    }
-
+    // PRESET [STEP] (x, y)[, color]
+    const [x, y, isStep] = this._parsePoint();
+    const color = this._matchPunc(',') ? this._parseOptionalExpr() : 'undefined';
     this._emit(`await _preset(${x}, ${y}, ${color}, ${isStep});`);
   },
 
@@ -111,156 +104,136 @@ _parseCircle() {
     );
   },
 
+/** `GET #1, , x` and `GET f, , x` read a file; `GET (x, y)-(x, y), a` an image. */
+_isFileTransfer() {
+    const { value } = this._peek() ?? {};
+    return value === '#' || !(value === '(' || value === '-' || value === 'STEP');
+  },
+
 _parseGet() {
-    // GET (x1,y1)-(x2,y2), arrayname
-    this._matchPunc('(');
-    const x1 = this._parseExpr();
-    this._matchPunc(',');
-    const y1 = this._parseExpr();
-    this._matchPunc(')');
-
+    // GET [STEP] (x1, y1)-[STEP] (x2, y2), array[(index)][, outside]
+    const [x1, y1, isStep1] = this._parsePoint();
     this._matchOp('-');
-
-    this._matchPunc('(');
-    const x2 = this._parseExpr();
+    const [x2, y2, isStep2] = this._parsePoint();
     this._matchPunc(',');
-    const y2 = this._parseExpr();
-    this._matchPunc(')');
-
-    this._matchPunc(',');
-
-    // Array or variable name. For now assume simpe variable name as buffer ID
-    const id = this._consumeToken().value;
-
-    this._emit(`await _get(${x1}, ${y1}, ${x2}, ${y2}, '${id}');`);
+    const block = this._parseImageArray();
+    const outside = this._matchPunc(',') ? `, ${this._parseExpr()}` : '';
+    this._emit(
+      `await _get(${x1}, ${y1}, ${x2}, ${y2}, ${block}, ${isStep1}, ${isStep2}${outside});`,
+    );
   },
 
 _parsePut() {
-    // PUT (x,y), arrayname, action
-    this._matchPunc('(');
-    const x = this._parseExpr();
+    // PUT [STEP] (x, y), array[(index)][, [_CLIP] [action][, hidden]]
+    const [x, y, isStep] = this._parsePoint();
     this._matchPunc(',');
-    const y = this._parseExpr();
-    this._matchPunc(')');
-
-    this._matchPunc(',');
-
-    const id = this._consumeToken().value;
-
-    let action = 'undefined';
+    const block = this._parseImageArray();
+    let isClipped = false;
+    let action = 'XOR';
+    let hidden = '';
     if (this._matchPunc(',')) {
-      action = `"${this._consumeToken().value}"`;
+      isClipped = this._matchWord('_CLIP');
+      action = ['PSET', 'PRESET', 'AND', 'OR', 'XOR'].find((word) => this._matchActionWord(word)) || 'XOR';
+      if (this._matchPunc(',')) hidden = `, ${this._parseExpr()}`;
     }
+    this._emit(`await _put(${x}, ${y}, ${block}, "${action}", ${isStep}, ${isClipped}${hidden});`);
+  },
 
-    this._emit(`await _put(${x}, ${y}, '${id}', ${action});`);
+/** AND, OR and XOR are operators for the lexer. */
+_matchActionWord(word) {
+    if (String(this._peek()?.value).toUpperCase() !== word) return false;
+    this._advance();
+    return true;
+  },
+
+/** The array of GET and PUT as a block of memory, from the given element on. */
+_parseImageArray() {
+    const token = this._peek();
+    const metadata = this._getVarMetadata(token?.value);
+    if (metadata?.kind === 'array') return this._parseArrayMemory(metadata);
+    this._raiseSyntaxError(`Expected the name of an array, found ${token?.value ?? 'nothing'}.`, token);
   },
 
 _parsePutImage() {
-    // _PUTIMAGE (dx1, dy1)-(dx2, dy2), srcId, dstId, (sx1, sy1)-(sx2, sy2)
-    // Simplified version: _PUTIMAGE (x, y), srcId
-    let dx1 = 0,
-      dy1 = 0,
-      dx2 = 'undefined',
-      dy2 = 'undefined';
-    let srcId = 'undefined',
-      dstId = 'undefined';
-    let sx1 = 'undefined',
-      sy1 = 'undefined',
-      sx2 = 'undefined',
-      sy2 = 'undefined';
-
-    if (this._matchPunc('(')) {
-      dx1 = this._parseExpr();
-      this._matchPunc(',');
-      dy1 = this._parseExpr();
-      this._matchPunc(')');
-
-      if (this._matchOp('-')) {
-        this._matchPunc('(');
-        dx2 = this._parseExpr();
-        this._matchPunc(',');
-        dy2 = this._parseExpr();
-        this._matchPunc(')');
+    // _PUTIMAGE [point[-point]][, [source][, [destination][, [point[-point]][, _SMOOTH]]]]
+    const parseCorners = () => {
+      const corners = [];
+      if (this._checkPunc('(') || this._checkWord('STEP')) {
+        corners.push(this._parsePoint());
+        if (this._matchOp('-')) corners.push(this._parsePoint());
+      }
+      return [0, 1].map((i) => (corners[i] ? `[${corners[i].join(', ')}]` : 'undefined'));
+    };
+    const [d1, d2] = parseCorners();
+    let from = 'undefined';
+    let to = 'undefined';
+    let [s1, s2] = ['undefined', 'undefined'];
+    if (this._matchPunc(',')) {
+      from = this._parseOptionalExpr();
+      if (this._matchPunc(',')) {
+        to = this._parseOptionalExpr();
+        if (this._matchPunc(',')) {
+          this._matchWord('_SMOOTH');
+          [s1, s2] = parseCorners();
+          if (this._matchPunc(',')) this._matchWord('_SMOOTH');
+        }
       }
     }
+    this._matchWord('_SMOOTH');
+    this._emit(`_runtime.putimage?.(${[d1, d2, from, to, s1, s2].join(', ')});`);
+  },
 
-    if (this._matchPunc(',')) {
-      srcId = this._parseExpr();
-    }
-
-    if (this._matchPunc(',')) {
-      dstId = this._parseExpr();
-    }
-
-    // Optional source coordinates
-    if (this._matchPunc(',') && this._matchPunc('(')) {
-      sx1 = this._parseExpr();
-      this._matchPunc(',');
-      sy1 = this._parseExpr();
-      this._matchPunc(')');
-
-      if (this._matchOp('-')) {
+_parseMapTriangle() {
+    // _MAPTRIANGLE [_CLOCKWISE|_ANTICLOCKWISE] [_SEAMLESS] (u1, v1)-(u2, v2)-(u3, v3)[, source]
+    //   TO (x1, y1[, z1])-(x2, y2[, z2])-(x3, y3[, z3])[, [destination][, _SMOOTH]]
+    const winding = ['_CLOCKWISE', '_ANTICLOCKWISE'].find((word) => this._matchWord(word));
+    const isSeamless = this._matchWord('_SEAMLESS');
+    const parseTriangle = () => {
+      const corners = [];
+      do {
         this._matchPunc('(');
-        sx2 = this._parseExpr();
-        this._matchPunc(',');
-        sy2 = this._parseExpr();
+        const values = this._parseOptionalList(3);
         this._matchPunc(')');
+        corners.push(`[${values.join(', ')}]`);
+      } while (this._matchOp('-'));
+      return `[${corners.join(', ')}]`;
+    };
+    const source = parseTriangle();
+    const from = this._matchPunc(',') ? this._parseOptionalExpr() : 'undefined';
+    this._matchKw('TO');
+    const destination = parseTriangle();
+    let to = 'undefined';
+    if (this._matchPunc(',')) {
+      const isSmooth = () => ['_SMOOTH', '_SMOOTHSHRUNK', '_SMOOTHSTRETCHED'].some((word) => this._matchWord(word));
+      if (!isSmooth()) {
+        to = this._parseOptionalExpr();
+        if (this._matchPunc(',')) isSmooth();
       }
     }
-
     this._emit(
-      `_runtime.putimage?.(${dx1}, ${dy1}, ${dx2}, ${dy2}, ${srcId}, ${dstId}, ${sx1}, ${sy1}, ${sx2}, ${sy2});`,
+      `_runtime.maptriangle?.(${source}, ${destination}, ${from}, ${to}, ${isSeamless}, ${JSON.stringify(winding || '')});`,
     );
   },
 
 _parsePaint() {
-    // PAINT (x, y), fillColor, borderColor [, pattern$]
-    const isStep = this._matchKw('STEP');
-
-    this._matchPunc('(');
-    const x = this._parseExpr();
-    this._matchPunc(',');
-    const y = this._parseExpr();
-    this._matchPunc(')');
-
-    let fillColor = 'undefined';
-    let borderColor = 'undefined';
-    let pattern = 'undefined';
-
-    if (this._matchPunc(',')) {
-      if (!this._isStmtEnd() && this._peek()?.value !== ',') {
-        fillColor = this._parseExpr();
-      }
-
-      if (this._matchPunc(',')) {
-        if (!this._isStmtEnd() && this._peek()?.value !== ',') {
-          borderColor = this._parseExpr();
-        }
-
-        if (this._matchPunc(',')) {
-          pattern = this._parseExpr();
-        }
-      }
-    }
-
-    const paintX = isStep ? `(_point(0) + (${x}))` : x;
-    const paintY = isStep ? `(_point(1) + (${y}))` : y;
-
-    if (pattern !== 'undefined') {
-      this._emit(`// PAINT pattern ${pattern} is ignored in the web runtime`);
-    }
-
-    this._emit(`_paint(${paintX}, ${paintY}, ${fillColor}, ${borderColor});`);
+    // PAINT [STEP] (x, y)[, [fill or tile$][, [border][, background$]]]
+    const [x, y, isStep] = this._parsePoint();
+    const [fill, border] = this._matchPunc(',')
+      ? [...this._parseOptionalList(3), 'undefined'].slice(0, 2)
+      : ['undefined', 'undefined'];
+    this._emit(`_paint(${x}, ${y}, ${fill}, ${border}${isStep ? ', true' : ''});`);
   },
 
 _parseDraw() {
     // DRAW "command string"
-    const cmds = this._parseExpr();
-    this._emit(`await _draw(${cmds});`);
+    const commands = this._parseExpr();
+    // VARPTR$ in the text stands for a variable.
+    const usesPointers = this.tokens.some((token) => String(token.value).toUpperCase() === 'VARPTR$');
+    this._emit(`await _draw(${usesPointers ? `_xReadPointers(${commands})` : commands});`);
   },
 
 _parseView() {
-    // VIEW (x1,y1)-(x2,y2), [color], [border]
+    // VIEW [SCREEN] (x1,y1)-(x2,y2), [color], [border]
     // VIEW PRINT [toprow TO bottomrow]
     if (this._matchKw('PRINT')) {
       if (!this._isStmtEnd()) {
@@ -274,25 +247,19 @@ _parseView() {
       return;
     }
 
-    if (this._matchPunc('(')) {
-      const x1 = this._parseExpr();
-      this._matchPunc(',');
-      const y1 = this._parseExpr();
-      this._matchPunc(')');
+    const isScreen = this._matchKw('SCREEN');
+    if (this._checkPunc('(')) {
+      const [x1, y1] = this._parsePoint();
       this._matchOp('-');
-      this._matchPunc('(');
-      const x2 = this._parseExpr();
-      this._matchPunc(',');
-      const y2 = this._parseExpr();
-      this._matchPunc(')');
+      const [x2, y2] = this._parsePoint();
 
       let fill = 'undefined',
         border = 'undefined';
       if (this._matchPunc(',')) {
         fill = this._parseOptionalExpr();
-        if (this._matchPunc(',')) border = this._parseExpr();
+        if (this._matchPunc(',')) border = this._parseOptionalExpr();
       }
-      this._emit(`_view(${x1}, ${y1}, ${x2}, ${y2}, ${fill}, ${border});`);
+      this._emit(`_view(${x1}, ${y1}, ${x2}, ${y2}, ${fill}, ${border}${isScreen ? ', true' : ''});`);
     } else {
       this._emit('_view();');
     }
@@ -319,10 +286,15 @@ _parseWindow() {
   },
 
 _parsePalette() {
-    // PALETTE [attrib, color] or PALETTE USING array
-    if (this._matchKw('USING')) {
-      const arr = this._parseExpr();
-      this._emit(`_paletteUsing(${arr});`);
+    // PALETTE [attribute, color] or PALETTE USING array[(index)]
+    if (this._matchWord('USING')) {
+      const array = this._resolveStorageName(this._advance().value);
+      let first = `_lbound(${array})`;
+      if (this._matchPunc('(') && !this._matchPunc(')')) {
+        first = this._parseExpr();
+        this._matchPunc(')');
+      }
+      this._emit(`_paletteUsing(${array}, ${first});`);
     } else if (!this._isStmtEnd()) {
       const attr = this._parseExpr();
       this._matchPunc(',');
@@ -355,35 +327,5 @@ _parseScreenMove() {
       const y = this._parseExpr();
       this._emit(`_runtime.screenmove?.(${x}, ${y});`);
     }
-  },
-
-_parseGetGraphics() {
-    // GET @ x, y, arrayname - get pixel at position
-    this._matchPunc('@');
-    this._matchPunc('(');
-    const x = this._parseExpr();
-    this._matchPunc(',');
-    const y = this._parseExpr();
-    this._matchPunc(')');
-    this._matchPunc(',');
-    const array = this._parseExpr();
-    this._emit(`_getat(${x}, ${y}, ${array});`);
-  },
-
-_parsePutGraphics() {
-    // PUT @ x, y, arrayname, action
-    this._matchPunc('@');
-    this._matchPunc('(');
-    const x = this._parseExpr();
-    this._matchPunc(',');
-    const y = this._parseExpr();
-    this._matchPunc(')');
-    this._matchPunc(',');
-    const array = this._parseExpr();
-    let action = 'undefined';
-    if (this._matchPunc(',')) {
-      action = this._parseExpr();
-    }
-    this._emit(`_putat(${x}, ${y}, ${array}, ${action});`);
   }
 };

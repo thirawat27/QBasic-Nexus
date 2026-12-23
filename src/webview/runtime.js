@@ -124,14 +124,10 @@
   // STATE
   // =========================================================================
 
-  let cursorRow = 1;
-  let cursorCol = 1;
   let fgColor = 7; // Light gray
   let bgColor = 0; // Black
-  let keyBuffer = '';
   let currentSourceLine = 0;
   let nextPromptId = 1;
-  let consoleEnabled = true;
   let acceptFileDropEnabled = false;
   let droppedFiles = [];
   let resizeMode = 'ON';
@@ -148,12 +144,9 @@
   const VFS_DIR_PREFIX = '__dir__';
   const VFS_ROOT = '/';
   let vfs = {};
-  const fileHandles = {};
   let currentVfsDir = VFS_ROOT;
-  const startVfsDir = VFS_ROOT;
-  let dirSearchPattern = null;
-  let dirSearchMatches = [];
-  let dirSearchIndex = 0;
+  // Files from the folder of the program that this run has read.
+  const programFiles = new Map();
 
   // Load VFS from localStorage
   function _loadVFS() {
@@ -251,41 +244,56 @@
     return true;
   }
 
-  function removeVfsFile(filename) {
-    const normalized = normalizeVfsPath(filename);
-    if (!normalized || !(normalized in vfs)) return false;
-
-    delete vfs[normalized];
-    _saveVFS();
-    return true;
-  }
-
-  function listVfsFiles() {
-    return Object.keys(vfs)
-      .filter((name) => !name.startsWith(VFS_DIR_PREFIX))
-      .sort((left, right) => left.localeCompare(right));
-  }
-
-  function listCurrentDirectoryVfsFiles(filespec) {
-    const pattern = String(filespec ?? '*').trim() || '*';
-    const regex = new RegExp(
-      '^' +
-        pattern
-          .replace(/[.+^$()|[\]{}\\]/g, '\\$&')
-          .replace(/\*/g, '.*')
-          .replace(/\?/g, '.') +
-        '$',
-      'i',
-    );
-    const prefix = currentVfsDir === VFS_ROOT ? VFS_ROOT : currentVfsDir + '/';
-
-    return listVfsFiles()
-      .filter((name) => name.startsWith(prefix))
-      .map((name) => name.slice(prefix.length))
-      .filter((name) => name.length > 0 && !name.includes('/'))
-      .filter((name) => regex.test(name))
-      .sort((left, right) => left.localeCompare(right));
-  }
+  /** The files of the CRT, for the file statements of a program. */
+  const fileStore = {
+    root: VFS_ROOT,
+    resolve(folder, name) {
+      currentVfsDir = folder;
+      return normalizeVfsPath(name);
+    },
+    parent: (path) => path.replace(/\/[^/]*$/, '') || VFS_ROOT,
+    /** Loads a file from the folder of the program, unless the CRT has its own. */
+    async prepare(path) {
+      if (hasVfsFile(path) || programFiles.has(path)) return;
+      const data = await readProgramFile(path.slice(1));
+      if (data !== null) programFiles.set(path, data);
+    },
+    isFile: (path) => hasVfsFile(path) || programFiles.has(path),
+    isFolder: hasVfsDirectory,
+    // The folder may be there on the disk, next to the program.
+    takesFiles: () => true,
+    read: (path) => programFiles.get(path) ?? getVfsFile(path),
+    write(path, text) {
+      programFiles.delete(path);
+      setVfsFile(path, text);
+    },
+    remove(path) {
+      programFiles.delete(path);
+      delete vfs[path];
+      _saveVFS();
+    },
+    rename(from, to) {
+      const data = fileStore.read(from);
+      fileStore.remove(from);
+      setVfsFile(to, data);
+    },
+    makeFolder(path) {
+      vfs[VFS_DIR_PREFIX + path] = true;
+      _saveVFS();
+    },
+    removeFolder(path) {
+      delete vfs[VFS_DIR_PREFIX + path];
+      _saveVFS();
+    },
+    list(folder) {
+      const names = Object.keys(vfs).map((key) =>
+        key.startsWith(VFS_DIR_PREFIX) ? { path: key.slice(VFS_DIR_PREFIX.length), isFolder: true } : { path: key, isFolder: false });
+      for (const path of programFiles.keys()) names.push({ path, isFolder: false });
+      return names
+        .filter(({ path }) => path !== VFS_ROOT && fileStore.parent(path) === folder)
+        .map(({ path, isFolder }) => ({ name: path.slice(path.lastIndexOf('/') + 1), isFolder }));
+    },
+  };
 
   // Initialize VFS
   _loadVFS();
@@ -310,7 +318,7 @@
     '#FFFF66',
     '#FFFFFF',
   ]);
-  const COLORS = [...DEFAULT_COLORS];
+  const COLORS = DEFAULT_COLORS;
 
   /**
    * Colour number of a QBasic colour argument: 0-255 is wrapped into the
@@ -416,6 +424,9 @@
       this._activeGainNodes = new Set(); // Track gain nodes for cleanup
       this._maxConcurrentSounds = 8; // Limit concurrent sounds to prevent resource exhaustion
       this._cleanupScheduled = false;
+      this.queued = 0; // notes that wait in the background
+      this._background = Promise.resolve();
+      this._epoch = 0; // a new program drops the notes of the last one
     }
 
     // Periodic cleanup of finished oscillators
@@ -508,6 +519,9 @@
       this.foreground = true;
       this.type = 'square';
       this._cleanupScheduled = false;
+      this.queued = 0;
+      this._background = Promise.resolve();
+      this._epoch++;
     }
 
     // Lazy initialization with singleton pattern
@@ -542,7 +556,7 @@
       return this._audioContext;
     }
 
-    async playSound(frequency, duration) {
+    async playSound(frequency, duration, mode = this.mode) {
       const ctx = this._ensureContext();
 
       // Check if context is in valid state
@@ -621,7 +635,7 @@
         o.type = this.type;
         o.start(currentTime);
 
-        const actualDuration = duration * this.mode;
+        const actualDuration = duration * mode;
         const pause = duration - actualDuration;
 
         await this.delay(actualDuration);
@@ -664,7 +678,9 @@
         /(?<octave>O\d+)|(?<octaveUp>>)|(?<octaveDown><)|(?<note>[A-G][#+-]?\d*\.?[,]?)|(?<noteN>N\d+\.?)|(?<length>L\d+)|(?<legato>ML)|(?<normal>MN)|(?<staccato>MS)|(?<pause>P\d+\.?)|(?<tempo>T\d+)|(?<foreground>MF)|(?<background>MB)/gi;
 
       let match = reg.exec(commandString);
-      // Track background promises for proper awaiting
+      const epoch = this._epoch;
+      if (this.foreground) await this._background;
+      // Notes that sound together
       const backgroundPromises = [];
 
       while (match) {
@@ -742,10 +758,16 @@
               ? 0
               : AUDIO_CONSTANTS.C6_FREQ * Math.pow(2, (noteValue - 48) / 12);
 
-          if (nowait || !this.foreground) {
-            // Fire-and-forget or background mode - collect promises
-            const soundPromise = this.playSound(freq, duration);
-            backgroundPromises.push(soundPromise);
+          if (!this.foreground) {
+            // The program goes on while the notes play one after another
+            const { mode } = this;
+            this.queued++;
+            this._background = this._background.then(async () => {
+              if (epoch === this._epoch) await this.playSound(freq, duration, mode);
+              this.queued = Math.max(0, this.queued - 1);
+            });
+          } else if (nowait) {
+            backgroundPromises.push(this.playSound(freq, duration));
           } else {
             // Foreground mode - wait for each note
             await this.playSound(freq, duration);
@@ -780,6 +802,10 @@
     newline: false,
   };
   const _BATCH_DELAY = 16; // ~60fps (for documentation)
+  // SPC, TAB, commas and the space between items in the text of PRINT.
+  const MARK = '\x01';
+  const PC_SYMBOLS = new RegExp(`[${MARK}-\x06\x0e-\x1b\x7f-\xff]`, 'g');
+  const PRINT_MARKS = new RegExp(`${MARK}([STZM]-?\\d*)${MARK}`);
   const PRINT_BATCH_MAX_RUNS = 128;
   const PRINT_BATCH_MAX_CHARS = 64 * 1024;
   const OUTPUT_EVENT_BATCH_MAX_CHARS = 32 * 1024;
@@ -910,53 +936,70 @@
     return null;
   }
 
-  function print(text, newline = true) {
-    const rawContent = String(text);
-    let content = '';
-    const parts = rawContent.split('\\x01');
-    for (let i = 0; i < parts.length; i++) {
-      if (i % 2 === 1) { // It's a marker
-        const marker = parts[i];
-        const type = marker[0];
-        const val = parseInt(marker.substring(1), 10);
-        if (type === 'S') {
-          const spaces = Math.max(0, val);
-          content += ' '.repeat(spaces);
-          cursorCol += spaces;
-        } else if (type === 'T') {
-          if (val >= cursorCol) {
-            const spaces = val - cursorCol;
-            content += ' '.repeat(spaces);
-            cursorCol += spaces;
+  /** What a character of the PC looks like; Latin letters stay in a program that has them. */
+  function toDisplayText(text) {
+    return usesLatinText ? text : text.replace(PC_SYMBOLS, _convertToUTF);
+  }
+
+  /** A program with letters such as é in its texts; other programs mean CP437. */
+  function setLatinText() {
+    usesLatinText = true;
+  }
+
+  /** Writes out SPC, TAB and commas for the text layer, from the given column on. */
+  function layOutText(rawText, startColumn) {
+    let column = startColumn;
+    const columns = qbScreen.columns();
+    return rawText
+      .split(PRINT_MARKS)
+      .map((part, i) => {
+        if (i % 2 === 0) {
+          const text = toDisplayText(normalizeCrtText(part));
+          const lines = splitRenderedLines(text, { decodeEscapedControls: false });
+          column = lines.length > 1 ? lines[lines.length - 1].length + 1 : column + text.length;
+          return text;
+        }
+        const count = parseInt(part.slice(1), 10);
+        if (part[0] === 'M') return '';
+        let spaces;
+        if (part[0] === 'S') {
+          spaces = Math.max(0, count) % columns;
+        } else if (part[0] === 'T') {
+          const to = Math.max(1, count > columns ? count % columns : count);
+          if (to < column) {
+            column = to;
+            return CRT_NEWLINE + ' '.repeat(to - 1);
           }
-        } else if (type === 'Z') {
-          const nextZone = Math.floor((cursorCol - 1) / 14) * 14 + 14 + 1;
-          const spaces = nextZone - cursorCol;
-          content += ' '.repeat(spaces);
-          cursorCol += spaces;
+          spaces = to - column;
         } else {
-          content += marker;
+          spaces = 14 - ((column - 1) % 14);
+          if (column + spaces > columns - 13) {
+            column = 1;
+            return CRT_NEWLINE;
+          }
         }
-      } else {
-        const str = normalizeCrtText(parts[i]);
-        content += str;
-        const lines = splitRenderedLines(str, { decodeEscapedControls: false });
-        if (lines.length > 1) {
-          cursorCol = lines[lines.length - 1].length + 1;
-        } else {
-          cursorCol += str.length;
-        }
-      }
-    }
+        column += spaces;
+        return ' '.repeat(spaces);
+      })
+      .join('');
+  }
 
-    if (newline) {
-      cursorCol = 1;
-    }
+  function print(text, newline = true) {
+    const rawText = String(text);
+    const { column } = qbScreen.cursor();
+    const isImage = !qbScreen.isPage(qbScreen.target);
+    statements.print(rawText, newline);
+    // The text of an image is not on the screen.
+    if (isImage) return;
+
+    const content = layOutText(rawText, column);
     const spanContent = newline ? appendCrtNewline(content, { decodeEscapedControls: false }) : content;
-
-    const stats = printBatch.append(spanContent, fgColor, bgColor);
     queueOutputChunk(spanContent, { newline });
+    showInTextLayer(spanContent);
+  }
 
+  function showInTextLayer(text) {
+    const stats = isOnCanvas() ? printBatch.stats() : printBatch.append(text, fgColor, bgColor);
     if (
       stats.runCount >= PRINT_BATCH_MAX_RUNS ||
       stats.charCount >= PRINT_BATCH_MAX_CHARS
@@ -971,10 +1014,9 @@
     schedulePrintBatchFlush();
   }
 
-  function cls() {
+  function clearTextLayer() {
     // Clear pending batch to avoid ghost text
     printBatch.clear();
-    clearOutputEventBatch();
     if (printBatchTimer) {
       cancelAnimationFrame(printBatchTimer);
       printBatchTimer = null;
@@ -982,6 +1024,14 @@
 
     // Fast DOM clear - textContent is faster than removeChild loop
     screen.textContent = '';
+  }
+
+  function cls(method, colorNumber) {
+    const isImage = !qbScreen.isPage(qbScreen.target);
+    statements.cls(method, colorNumber);
+    if (isImage) return;
+    clearOutputEventBatch();
+    clearTextLayer();
 
     // Reset span pool asynchronously to avoid blocking
     if (typeof requestIdleCallback !== 'undefined') {
@@ -990,800 +1040,230 @@
       setTimeout(() => SpanPool.clear(), 0);
     }
 
-    cursorRow = 1;
-    cursorCol = 1;
     emitRuntimeEvent('clear', {
       reason: 'cls',
       sourceLine: 0,
     });
-
-    if (ctx && canvas.style.display !== 'none') {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
   }
 
   function locate(row, col) {
-    cursorRow = row;
-    cursorCol = col;
-    // Note: True locate would require a character grid, simplified here
+    const { row: oldRow, column } = qbScreen.cursor();
+    statements.locate(row, col);
+    const cursor = qbScreen.cursor();
+    // The text layer only knows where the next text goes.
+    if (cursor.row !== oldRow || cursor.column !== column) useCells();
   }
 
   function color(fg, bg) {
-    if (fg !== undefined) fgColor = _colorNumber(fg);
-    const numericBg = Number(bg);
-    if (bg !== undefined && Number.isFinite(numericBg)) {
-      bgColor = _colorNumber(numericBg, 8);
-    }
+    const toColor = (value) => {
+      const number = Math.trunc(Number(value));
+      return value === undefined || !Number.isFinite(number) || (number >= 0 && number <= 255)
+        ? value
+        : number >>> 0;
+    };
+    statements.color(toColor(fg), toColor(bg));
+    syncColors();
+    // Colours 16 to 31 blink.
+    if (fgColor > 15 && fgColor < 32) useCells();
+  }
+
+  /** The colours of COLOR belong to the image or page that is written to. */
+  function syncColors() {
+    fgColor = qbScreen.target.fg;
+    bgColor = qbScreen.target.bg;
   }
 
   // =========================================================================
   // VIRTUAL FILE SYSTEM (VFS)
   // =========================================================================
 
-  function normalizeFileAccess(mode, access) {
-    const explicit =
-      access === undefined || access === null
-        ? ''
-        : String(access).toUpperCase().trim();
-    if (
-      explicit === 'READ' ||
-      explicit === 'WRITE' ||
-      explicit === 'READ WRITE'
-    ) {
-      return explicit;
-    }
-    if (mode === 'INPUT') return 'READ';
-    if (mode === 'OUTPUT' || mode === 'APPEND') return 'WRITE';
-    return 'READ WRITE';
-  }
-
-  function assertFileReadable(fh) {
-    if (!fh) throw new Error('File is not open.');
-    if (fh.access === 'WRITE') {
-      throw new Error('File is not open for reading.');
-    }
-  }
-
-  function assertFileWritable(fh) {
-    if (!fh) throw new Error('File is not open.');
-    if (fh.access === 'READ') {
-      throw new Error('File is not open for writing.');
-    }
-  }
-
-  async function vfsOpen(filename, mode, filenum, recordLength, options) {
-    const normalizedName = normalizeVfsPath(filename);
-    mode = String(mode || 'INPUT').toUpperCase();
-    const content = getVfsFile(normalizedName);
-
-    fileHandles[filenum] = {
-      filename: normalizedName,
-      mode: mode,
-      content: content,
-      position: 0,
-      recordLength: Math.max(0, Math.floor(Number(recordLength) || 0)),
-      fields: null,
-      access: normalizeFileAccess(mode, options?.access),
-      shared: Boolean(options?.shared),
-      lockMode:
-        options?.lockMode === undefined || options?.lockMode === null
-          ? null
-          : String(options.lockMode),
-    };
-
-    if (mode === 'OUTPUT') {
-      fileHandles[filenum].content = '';
-      fileHandles[filenum].position = 0;
-    } else if (mode === 'APPEND') {
-      fileHandles[filenum].position = fileHandles[filenum].content.length;
-    }
-  }
-
-  async function vfsClose(filenum) {
-    const fh = fileHandles[filenum];
-    if (fh) {
-      if (
-        fh.mode === 'OUTPUT' ||
-        fh.mode === 'APPEND' ||
-        fh.mode === 'BINARY' ||
-        fh.mode === 'RANDOM'
-      ) {
-        setVfsFile(fh.filename, fh.content);
-      }
-      delete fileHandles[filenum];
-    }
-  }
-
-  // Maximum VFS buffer size to prevent memory issues
-  const _MAX_VFS_BUFFER_SIZE = 10 * 1024 * 1024; // 10MB limit
-
-  // QB64 ends the lines of a file with CR LF on Windows, and LOF counts both.
-  const FILE_NEWLINE = /^Win/.test(globalThis.navigator?.platform || '') ? '\r\n' : '\n';
-
-  async function vfsPrint(filenum, text) {
-    const fh = fileHandles[filenum];
-    if (fh) {
-      assertFileWritable(fh);
-      const content = String(text ?? '');
-      if (fh.content.length + content.length > _MAX_VFS_BUFFER_SIZE) {
-        console.warn('[QBasic Runtime] VFS buffer limit reached');
-        return;
-      }
-      fh.content =
-        fh.content.slice(0, fh.position) +
-        content +
-        fh.content.slice(fh.position);
-      fh.position += content.length;
-    }
-  }
-
-  function vfsEof(filenum) {
-    const fh = fileHandles[filenum];
-    if (!fh) return true;
-    return fh.position >= fh.content.length;
-  }
-
-  function vfsLof(filenum) {
-    const fh = fileHandles[filenum];
-    if (!fh) return 0;
-    return fh.content.length;
-  }
-
-  function vfsLoc(filenum) {
-    const fh = fileHandles[filenum];
-    if (!fh) return 0;
-    return fh.position;
-  }
-
-  function vfsFreeFile() {
-    let candidate = 1;
-    while (fileHandles[candidate]) candidate++;
-    return candidate;
-  }
-
-  function resolveVfsOffset(fh, position) {
-    if (position === undefined || position === null) {
-      return Math.max(0, Math.floor(Number(fh.position) || 0));
-    }
-
-    const numeric = Math.max(1, Math.floor(Number(position) || 1));
-    if (fh.mode === 'RANDOM' && fh.recordLength > 0) {
-      return (numeric - 1) * fh.recordLength;
-    }
-    return numeric - 1;
-  }
-
-  function overwriteVfsData(fh, offset, data) {
-    const start = Math.max(0, Math.floor(Number(offset) || 0));
-    const payload = String(data ?? '');
-
-    if (start > fh.content.length) {
-      fh.content += ' '.repeat(start - fh.content.length) + payload;
-      return;
-    }
-
-    fh.content =
-      fh.content.slice(0, start) +
-      payload +
-      fh.content.slice(start + payload.length);
-  }
-
-  function fieldRecordLength(fh) {
-    if (!fh?.fields || fh.fields.length === 0) return 0;
-    return fh.fields.reduce(
-      (total, field) => total + Math.max(0, Math.floor(Number(field.length) || 0)),
-      0,
-    );
-  }
-
-  function buildFieldRecord(fh) {
-    if (!fh?.fields || fh.fields.length === 0) return '';
-    return fh.fields
-      .map((field) => String(field.get?.() ?? '').padEnd(field.length).slice(0, field.length))
-      .join('');
-  }
-
-  function applyFieldRecord(fh, data) {
-    if (!fh?.fields || fh.fields.length === 0) return;
-    let offset = 0;
-    const source = String(data ?? '');
-
-    for (const field of fh.fields) {
-      const width = Math.max(0, Math.floor(Number(field.length) || 0));
-      const chunk = source.slice(offset, offset + width).padEnd(width);
-      field.set?.(chunk);
-      offset += width;
-    }
-  }
-
-  function serializeVfsValue(fh, value) {
-    let serialized = String(value ?? '');
-    const recordLength = Math.max(
-      0,
-      Math.floor(Number(fh?.recordLength || fieldRecordLength(fh)) || 0),
-    );
-
-    if (fh?.mode === 'RANDOM' && recordLength > 0) {
-      serialized =
-        serialized.length >= recordLength
-          ? serialized.slice(0, recordLength)
-          : serialized.padEnd(recordLength, ' ');
-    }
-
-    return serialized;
-  }
-
-  function readVfsChunk(fh, offset, length) {
-    const start = Math.max(0, Math.floor(Number(offset) || 0));
-    const recordLength = Math.max(
-      0,
-      Math.floor(Number(fh?.recordLength || fieldRecordLength(fh)) || 0),
-    );
-    const effectiveLength =
-      length === undefined || length === null
-        ? recordLength > 0
-          ? recordLength
-          : Math.max(0, fh.content.length - start)
-        : Math.max(0, Math.floor(Number(length) || 0));
-    return fh.content.slice(start, start + effectiveLength);
-  }
-
-  function skipVfsInputSeparators(fh) {
-    while (fh.position < fh.content.length) {
-      const ch = fh.content[fh.position];
-      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === ',') {
-        fh.position++;
-      } else {
-        break;
-      }
-    }
-  }
-
-  /** Reads one INPUT # item; a number also ends at a space. */
-  async function vfsInputToken(filenum, isNumber = false) {
-    const fh = fileHandles[filenum];
-    if (!fh) return '';
-    assertFileReadable(fh);
-
-    skipVfsInputSeparators(fh);
-    if (fh.position >= fh.content.length) {
-      throw new Error('Input past end of file');
-    }
-
-    if (fh.content[fh.position] === '"') {
-      fh.position++;
-      let value = '';
-      while (fh.position < fh.content.length) {
-        const ch = fh.content[fh.position];
-        if (ch === '"') {
-          if (fh.content[fh.position + 1] === '"') {
-            value += '"';
-            fh.position += 2;
-            continue;
-          }
-          fh.position++;
-          skipVfsInputSeparators(fh);
-          return value;
-        }
-        value += ch;
-        fh.position++;
-      }
-      skipVfsInputSeparators(fh);
-      return value;
-    }
-
-    const start = fh.position;
-    while (fh.position < fh.content.length) {
-      const ch = fh.content[fh.position];
-      if (ch === ',' || ch === '\r' || ch === '\n' || (isNumber && ch === ' ')) break;
-      fh.position++;
-    }
-
-    const value = fh.content.slice(start, fh.position).trim();
-    skipVfsInputSeparators(fh);
-    return value;
-  }
-
-  async function vfsInputLine(filenum) {
-    const fh = fileHandles[filenum];
-    if (!fh) return '';
-    assertFileReadable(fh);
-    if (fh.position >= fh.content.length) {
-      throw new Error('Input past end of file');
-    }
-
-    const newlineIndex = fh.content.indexOf('\n', fh.position);
-    const end = newlineIndex === -1 ? fh.content.length : newlineIndex;
-    const line = fh.content.slice(fh.position, end).replace(/\r$/, '');
-    fh.position = newlineIndex === -1 ? fh.content.length : newlineIndex + 1;
-    return line;
-  }
-
-  function vfsInputChars(count, filenum) {
-    const fh = fileHandles[filenum];
-    if (!fh) return '';
-    assertFileReadable(fh);
-
-    const length = Math.max(0, Math.floor(Number(count) || 0));
-    const end = Math.min(fh.position + length, fh.content.length);
-    const chunk = fh.content.slice(fh.position, end);
-    fh.position = end;
-    return chunk;
-  }
-
-  async function vfsWrite(filenum, ...values) {
-    const encoded = values
-      .map((value) => {
-        if (typeof value === 'string') {
-          return '"' + String(value).replace(/"/g, '""') + '"';
-        }
-        return String(value);
-      })
-      .join(',') + FILE_NEWLINE;
-    await vfsPrint(filenum, encoded);
-  }
-
-  function vfsField(filenum, definitions) {
-    const fh = fileHandles[filenum];
-    if (!fh) return;
-    fh.fields = Array.isArray(definitions) ? definitions : [];
-    const totalLength = fieldRecordLength(fh);
-    if (totalLength > 0 && (!fh.recordLength || fh.recordLength < totalLength)) {
-      fh.recordLength = totalLength;
-    }
-  }
-
-  async function vfsPutValue(filenum, position, value) {
-    const fh = fileHandles[filenum];
-    if (!fh) return;
-    assertFileWritable(fh);
-    const offset = resolveVfsOffset(fh, position);
-    const payload =
-      value === undefined
-        ? serializeVfsValue(fh, buildFieldRecord(fh))
-        : String(value ?? '');
-    overwriteVfsData(fh, offset, payload);
-    fh.position = offset + payload.length;
-  }
-
-  async function vfsGetValue(filenum, position, length) {
-    const fh = fileHandles[filenum];
-    if (!fh) return '';
-    assertFileReadable(fh);
-    const offset = resolveVfsOffset(fh, position);
-    const chunk = readVfsChunk(fh, offset, length);
-    fh.position = offset + chunk.length;
-    return chunk;
-  }
-
-  async function vfsGetFields(filenum, position) {
-    const fh = fileHandles[filenum];
-    if (!fh) return;
-    assertFileReadable(fh);
-    const offset = resolveVfsOffset(fh, position);
-    const chunk = readVfsChunk(
-      fh,
-      offset,
-      fh.recordLength || fieldRecordLength(fh),
-    );
-    applyFieldRecord(fh, chunk);
-    fh.position = offset + chunk.length;
-  }
-
   // =========================================================================
-  // GRAPHICS ENGINE
+  // THE SCREEN
   // =========================================================================
+  // qbScreen.js knows every pixel and character of the program. Plain text is
+  // shown in the text layer, where it scrolls and wraps like in a terminal. The
+  // canvas takes over in the graphics modes, and in SCREEN 0 as soon as the
+  // program puts text at a place of its own (LOCATE, WIDTH, PCOPY, ...).
 
   const ctx = canvas
     ? canvas.getContext('2d', { alpha: true, desynchronized: true })
     : null;
 
-  // Image buffers for GET/PUT
-  // QBasic stores images in arrays. We will use a Map to simulate this.
-  // Key: Array ID (or Name), Value: ImageData
-  const imageBuffers = new Map();
-  const MAX_IMAGE_BUFFERS = 50; // Limit number of GET buffers
-  const MAX_BUFFER_PIXELS = 500000; // ~500K pixels max per buffer
-  let _nextBufferId = 1;
+  /** So many boxes in one frame; more are drawn faster as one picture. */
+  const MAX_FILLS_PER_FRAME = 2000;
+  const BLINK_INTERVAL_MS = 500;
+  let isReady = false;
+  let usesCells = false;
+  let usesLatinText = false;
+  let fillsInFrame = 0;
+  let needsPaint = false;
+  let frameImage = null;
+  let hidesBlinking = false;
+  let blinkTimer = null;
 
-  // Reusable temp canvas for composite operations (object pooling)
-  let _tempCanvas = null;
-  let _tempCtx = null;
-
-  function _getTempCanvas(w, h) {
-    if (!_tempCanvas) {
-      _tempCanvas = document.createElement('canvas');
-      _tempCtx = _tempCanvas.getContext('2d');
-    }
-    if (_tempCanvas.width !== w || _tempCanvas.height !== h) {
-      _tempCanvas.width = w;
-      _tempCanvas.height = h;
-    }
-    return { canvas: _tempCanvas, ctx: _tempCtx };
+  const ERROR_NAMES = { 5: 'Illegal function call', 6: 'Overflow', 258: 'Invalid handle' };
+  function runtimeFailure(code) {
+    const error = /** @type {Error & {code?: number}} */ (new Error(ERROR_NAMES[code] || `Error ${code}`));
+    error.code = code;
+    return error;
   }
 
-  // Helper to get buffer from ID or create new
-  function _getBuffer(id) {
-    return imageBuffers.get(id);
+  const qbScreen = globalThis.QBasicScreen.createQbScreen({
+    fail: runtimeFailure,
+    fill: fillOnCanvas,
+    redraw(isNow) {
+      if (!isReady || !isOnCanvas()) return;
+      if (isNow) paintCanvas();
+      else requestPaint();
+    },
+    resized: () => isReady && showScreen(),
+    beep: () => void soundSystem.playSound(800, 200),
+    glyph: drawGlyph,
+    usesLatinText: () => usesLatinText,
+  });
+  const { statements } = qbScreen;
+  isReady = true;
+
+  // The first 16 colours of the PC are shown as the neon colours of the CRT.
+  const neonColors = new Map(
+    [...qbScreen.mainPage.palette].slice(0, 16).map((rgb, i) => [rgb, i === 0 ? '#000000' : COLORS[i]]),
+  );
+  const cssOfRgb = (rgb) => neonColors.get(rgb) || '#' + rgb.toString(16).padStart(6, '0');
+
+  /** CSS colour of a pixel of the visible page. */
+  function canvasColor(value) {
+    const { palette } = qbScreen.shown;
+    if (palette && value <= 255) return cssOfRgb(palette[value]);
+    return palette ? _cssColor(value) : '#' + (value & 0xffffff).toString(16).padStart(6, '0');
   }
 
-  function _get(x1, y1, x2, y2, id) {
-    if (!ctx) return;
-    const w = Math.abs(x2 - x1) + 1;
-    const h = Math.abs(y2 - y1) + 1;
+  /** The same colour as the number that the pixels of a canvas have. */
+  function canvasPixel(value) {
+    const rgb = parseInt(canvasColor(value).slice(1), 16);
+    return (0xff000000 | ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >>> 16)) >>> 0;
+  }
 
-    // Check size limit
-    if (w * h > MAX_BUFFER_PIXELS) {
-      console.warn('[QBasic Runtime] GET: Image too large, skipping');
+  function isOnCanvas() {
+    return Boolean(ctx) && (usesCells || !qbScreen.shown.isText);
+  }
+
+  /** From now on SCREEN 0 is drawn cell by cell. */
+  function useCells() {
+    if (usesCells || !qbScreen.shown.isText) return;
+    usesCells = true;
+    showScreen();
+  }
+
+  /** Another page, or another size, is visible. */
+  function showScreen() {
+    if (!canvas) return;
+    const isCanvasUsed = isOnCanvas();
+    canvas.style.display = isCanvasUsed ? 'block' : 'none';
+    if (!isCanvasUsed) return;
+    clearTextLayer();
+    const { width, height } = qbScreen.sizeInPixels();
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+      frameImage = null;
+    }
+    paintCanvas();
+  }
+
+  function fillOnCanvas(x, y, width, height, value) {
+    if (!isReady || needsPaint || !isOnCanvas()) return;
+    if (fillsInFrame === 0) requestAnimationFrame(endFrame);
+    if (++fillsInFrame > MAX_FILLS_PER_FRAME) {
+      needsPaint = true;
       return;
     }
-
-    // Enforce buffer limit
-    if (imageBuffers.size >= MAX_IMAGE_BUFFERS && !imageBuffers.has(id)) {
-      const oldestKey = imageBuffers.keys().next().value;
-      imageBuffers.delete(oldestKey);
-    }
-
-    const sx = Math.min(x1, x2);
-    const sy = Math.min(y1, y2);
-
-    const imageData = ctx.getImageData(sx, sy, w, h);
-
-    // If id is a string (variable name), use it
-    imageBuffers.set(id, imageData);
+    ctx.fillStyle = canvasColor(value);
+    ctx.fillRect(x, y, width, height);
   }
 
-  function _put(x, y, id, action) {
-    if (!ctx) return;
-    const imageData = imageBuffers.get(id);
-    if (!imageData) return;
-
-    if (!action || action.toUpperCase() === 'PSET') {
-      ctx.putImageData(imageData, x, y);
-    } else if (action.toUpperCase() === 'OR') {
-      // Manual composition for OR, XOR, AND, etc if needed.
-      // putImageData doesn't support composition directly.
-      // Simplified: Draw temporary canvas
-      createTempCanvas(imageData, x, y, 'lighter'); // 'lighter' is additive (plus) not exactly OR
-    } else if (action.toUpperCase() === 'XOR') {
-      createTempCanvas(imageData, x, y, 'xor');
-    } else {
-      ctx.putImageData(imageData, x, y);
-    }
+  function requestPaint() {
+    if (needsPaint) return;
+    needsPaint = true;
+    if (fillsInFrame === 0) requestAnimationFrame(endFrame);
   }
 
-  function createTempCanvas(imgData, x, y, compOp) {
-    // Reuse temp canvas instead of creating new one each time
-    const { canvas: t, ctx: tctx } = _getTempCanvas(
-      imgData.width,
-      imgData.height,
-    );
-    tctx.putImageData(imgData, 0, 0);
-
-    const oldComp = ctx.globalCompositeOperation;
-    ctx.globalCompositeOperation = compOp;
-    ctx.drawImage(t, x, y);
-    ctx.globalCompositeOperation = oldComp;
+  function endFrame() {
+    const isDue = needsPaint;
+    fillsInFrame = 0;
+    needsPaint = false;
+    if (isDue && isOnCanvas() && qbScreen.isAutoDisplay) paintCanvas();
   }
 
-  let lastX = 0;
-  let lastY = 0;
-
-  // Default resolutions - frozen for immutability
-  const RESOLUTIONS = Object.freeze({
-    0: Object.freeze({ w: 0, h: 0 }), // Text Mode (Canvas hidden)
-    1: Object.freeze({ w: 320, h: 200 }),
-    2: Object.freeze({ w: 640, h: 200 }),
-    7: Object.freeze({ w: 320, h: 200 }),
-    9: Object.freeze({ w: 640, h: 350 }),
-    12: Object.freeze({ w: 640, h: 480 }),
-    13: Object.freeze({ w: 320, h: 200 }),
-  });
-
-  function screenMode(mode) {
-    if (!canvas) return;
-
-    const res = RESOLUTIONS[mode] || RESOLUTIONS[12]; // Default to VGA
-
-    if (mode === 0) {
-      canvas.style.display = 'none';
-    } else {
-      canvas.style.display = 'block';
-      canvas.width = res.w;
-      canvas.height = res.h;
-
-      // Clear
-      ctx.fillStyle = '#000000'; // Default black background
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.imageSmoothingEnabled = false;
-    }
-
-    // Reset state
-    lastX = canvas.width / 2;
-    lastY = canvas.height / 2;
-
-    console.log(`SCREEN ${mode}: ${canvas.width}x${canvas.height}`);
-  }
-
-  function _pset(x, y, c, isStep) {
-    if (!ctx) return;
-    // Handle STEP - coordinates are relative to last point
-    const absX = isStep ? lastX + x : x;
-    const absY = isStep ? lastY + y : y;
-
-    // Bitwise AND is faster than modulo for powers of 2
-    ctx.fillStyle = _cssColor(c);
-    ctx.fillRect(absX | 0, absY | 0, 1, 1); // Bitwise OR 0 for fast floor
-    lastX = absX;
-    lastY = absY;
-  }
-
-  function _preset(x, y, c, isStep) {
-    if (!ctx) return;
-    // Handle STEP - coordinates are relative to last point
-    const absX = isStep ? lastX + x : x;
-    const absY = isStep ? lastY + y : y;
-
-    // If color omitted, use background (0 usually)
-    ctx.fillStyle = _cssColor(c === undefined ? 0 : c);
-    ctx.fillRect(absX | 0, absY | 0, 1, 1);
-    lastX = absX;
-    lastY = absY;
-  }
-
-  function _parsePaletteHex(hex) {
-    const normalized = String(hex || '').replace('#', '');
-    if (normalized.length !== 6) {
-      return [0, 0, 0];
-    }
-
-    return [
-      parseInt(normalized.slice(0, 2), 16) || 0,
-      parseInt(normalized.slice(2, 4), 16) || 0,
-      parseInt(normalized.slice(4, 6), 16) || 0,
-    ];
-  }
-
-  function _point(x, y) {
-    if (y === undefined) {
-      const selector = Math.trunc(Number(x) || 0);
-      if (selector === 0) return Math.trunc(lastX);
-      if (selector === 1) return Math.trunc(lastY);
-      return 0;
-    }
-
-    if (!ctx || !canvas || canvas.style.display === 'none') {
-      return 0;
-    }
-
-    const px = Math.trunc(Number(x) || 0);
-    const py = Math.trunc(Number(y) || 0);
-
-    if (px < 0 || py < 0 || px >= canvas.width || py >= canvas.height) {
-      return 0;
-    }
-
-    const pixel = ctx.getImageData(px, py, 1, 1).data;
-    let bestIndex = 0;
-    let bestDistance = Number.POSITIVE_INFINITY;
-
-    for (let index = 0; index < COLORS.length; index++) {
-      const [r, g, b] = _parsePaletteHex(COLORS[index]);
-      const distance =
-        Math.abs(pixel[0] - r) +
-        Math.abs(pixel[1] - g) +
-        Math.abs(pixel[2] - b);
-
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        bestIndex = index;
-      }
-    }
-
-    return bestIndex;
-  }
-
-  // Shapes are plotted as whole pixels, as in QBasic. The canvas's own strokes
-  // are smoothed, so no pixel has the exact colour and PAINT leaks through.
-
-  /** Plots a line, joining the pixels of a row or column into one rectangle. */
-  function _plotLine(x1, y1, x2, y2, cssColor) {
-    const clipped = _clipLine(x1, y1, x2, y2);
-    if (!clipped) return;
-    const [startX, startY, endX, endY] = clipped.map(Math.round);
-    const steep = Math.abs(endY - startY) > Math.abs(endX - startX);
-    const [from, to, crossFrom, crossTo] = steep
-      ? [startY, endY, startX, endX]
-      : [startX, endX, startY, endY];
-    const step = from <= to ? 1 : -1;
-    const slope = from === to ? 0 : (crossTo - crossFrom) / (to - from);
-    ctx.fillStyle = cssColor;
-
-    let runStart = from;
-    let runCross = crossFrom;
-    for (let main = from; main !== to + step; main += step) {
-      const next = main + step;
-      const nextCross = Math.round(crossFrom + (next - from) * slope);
-      if (main !== to && nextCross === runCross) continue;
-      const low = Math.min(runStart, main);
-      const length = Math.abs(main - runStart) + 1;
-      if (steep) ctx.fillRect(runCross, low, 1, length);
-      else ctx.fillRect(low, runCross, length, 1);
-      runStart = next;
-      runCross = nextCross;
+  /** Draws the whole visible page. */
+  function paintCanvas() {
+    needsPaint = false;
+    frameImage ||= ctx.getImageData(0, 0, canvas.width, canvas.height);
+    qbScreen.render(new Uint32Array(frameImage.data.buffer), canvasPixel, hidesBlinking);
+    ctx.putImageData(frameImage, 0, 0);
+    const isBlinking = qbScreen.hasBlinkingText();
+    if (isBlinking && !blinkTimer) {
+      blinkTimer = setInterval(() => {
+        hidesBlinking = !hidesBlinking;
+        if (isOnCanvas()) requestPaint();
+      }, BLINK_INTERVAL_MS);
+    } else if (!isBlinking && blinkTimer) {
+      clearInterval(blinkTimer);
+      blinkTimer = null;
+      hidesBlinking = false;
     }
   }
 
-  /** Cuts a line to the canvas; null when it is outside or not a number. */
-  function _clipLine(x1, y1, x2, y2) {
-    if (![x1, y1, x2, y2].every((value) => Number.isFinite(Number(value)))) return null;
-    const startX = Number(x1);
-    const startY = Number(y1);
-    const dx = x2 - startX;
-    const dy = y2 - startY;
-    let from = 0;
-    let to = 1;
-    for (const [delta, distance] of [
-      [-dx, startX + 1],
-      [dx, canvas.width - startX],
-      [-dy, startY + 1],
-      [dy, canvas.height - startY],
-    ]) {
-      if (delta === 0) {
-        if (distance < 0) return null;
-      } else if (delta < 0) {
-        from = Math.max(from, distance / delta);
-      } else {
-        to = Math.min(to, distance / delta);
-      }
-    }
-    if (from > to) return null;
-    return [startX + dx * from, startY + dy * from, startX + dx * to, startY + dy * to];
+  let glyphContext = null;
+  /** A character that the font of the PC does not have, e.g. a Thai letter. */
+  function drawGlyph(text, height) {
+    const WIDTH = 8;
+    glyphContext ||= document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    if (!glyphContext?.fillText) return null;
+    const { canvas: glyph } = glyphContext;
+    glyph.width = WIDTH;
+    glyph.height = height;
+    glyphContext.font = `${Math.round(height * 0.8)}px Consolas, "Courier New", Tahoma, monospace`;
+    glyphContext.textBaseline = 'alphabetic';
+    glyphContext.fillStyle = '#ffffff';
+    glyphContext.fillText(text, 0, Math.round(height * 0.78), WIDTH);
+    const { data } = glyphContext.getImageData(0, 0, WIDTH, height);
+    return Array.from({ length: height }, (_, y) => {
+      let bits = 0;
+      for (let x = 0; x < WIDTH; x++) if (data[(y * WIDTH + x) * 4 + 3] > 90) bits |= 128 >> x;
+      return bits;
+    });
   }
 
-  /** Plots a circle or ellipse; `isInArc` picks the part of an arc. */
-  function _plotEllipse(centerX, centerY, radiusX, radiusY, isInArc, cssColor) {
-    const plotted = new Set();
-    const isOpaque = cssColor.startsWith('#');
-    ctx.fillStyle = cssColor;
-
-    const fillRun = (isRow, from, cross, length) => {
-      if (isOpaque) {
-        if (isRow) ctx.fillRect(from, cross, length, 1);
-        else ctx.fillRect(cross, from, 1, length);
-        return;
-      }
-      // See-through colours must not add up where two runs meet.
-      for (let main = from; main < from + length; main++) {
-        const key = isRow ? `${main},${cross}` : `${cross},${main}`;
-        if (plotted.has(key)) continue;
-        plotted.add(key);
-        if (isRow) ctx.fillRect(main, cross, 1, 1);
-        else ctx.fillRect(cross, main, 1, 1);
-      }
-    };
-
-    // Follow the curve column by column where it is flat and row by row where
-    // it is steep, so that the outline has no gaps.
-    const diagonal = Math.hypot(radiusX, radiusY) || 1;
-    for (const isRow of [true, false]) {
-      const [center, crossCenter, radius, crossRadius, size] = isRow
-        ? [centerX, centerY, radiusX, radiusY, canvas.width]
-        : [centerY, centerX, radiusY, radiusX, canvas.height];
-      const reach = Math.min(radius, (radius * radius) / diagonal + 1);
-      const first = Math.max(0, Math.ceil(center - reach));
-      const last = Math.min(size - 1, Math.floor(center + reach));
-
-      for (const side of [-1, 1]) {
-        let runStart = first;
-        let runCross = null;
-        for (let main = first; main <= last + 1; main++) {
-          let cross = null;
-          if (main <= last) {
-            const offset = main - center;
-            const crossOffset = radius
-              ? side * crossRadius * Math.sqrt(Math.max(0, 1 - (offset / radius) ** 2))
-              : 0;
-            if (isRow ? isInArc(offset, crossOffset) : isInArc(crossOffset, offset)) {
-              cross = Math.round(crossCenter + crossOffset);
-            }
-          }
-          if (cross === runCross) continue;
-          if (runCross !== null) fillRun(isRow, runStart, runCross, main - runStart);
-          runStart = main;
-          runCross = cross;
-        }
-      }
-    }
+  function screenMode(mode, colorSwitch, activePage, visiblePage) {
+    const wasMode = qbScreen.mainPage;
+    if (mode !== undefined && Number(mode) === 0 && !wasMode.isText) usesCells = false;
+    statements.screen(mode, colorSwitch, activePage, visiblePage);
+    syncColors();
+    if (activePage !== undefined || visiblePage !== undefined || Number(mode) < 0) useCells();
   }
 
-  function _line(x1, y1, x2, y2, c, box, fill, step1, step2) {
-    if (!ctx) return;
+  /** Calls a statement that puts text at a place of its own. */
+  const onCells = (statement) => (...args) => {
+    const { shown } = qbScreen;
+    statement(...args);
+    syncColors();
+    if (shown.isText && qbScreen.isPage(qbScreen.target)) useCells();
+  };
 
-    const colorVal = _cssColor(c);
-
-    // Handle optional start point and STEP
-    let startX = x1 ?? lastX;
-    let startY = y1 ?? lastY;
-
-    // If step1, first point is relative to last position
-    if (step1 && x1 !== null) {
-      startX = lastX + x1;
-      startY = lastY + y1;
-    }
-
-    // If step2, second point is relative to first point
-    let endX = step2 ? startX + x2 : x2;
-    let endY = step2 ? startY + y2 : y2;
-
-    if (box) {
-      const left = Math.round(Math.min(startX, endX));
-      const top = Math.round(Math.min(startY, endY));
-      const w = Math.round(Math.max(startX, endX)) - left + 1;
-      const h = Math.round(Math.max(startY, endY)) - top + 1;
-
-      ctx.fillStyle = colorVal;
-      if (fill || w <= 2 || h <= 2) {
-        ctx.fillRect(left, top, w, h);
-      } else {
-        ctx.fillRect(left, top, w, 1);
-        ctx.fillRect(left, top + h - 1, w, 1);
-        ctx.fillRect(left, top + 1, 1, h - 2);
-        ctx.fillRect(left + w - 1, top + 1, 1, h - 2);
-      }
-    } else {
-      _plotLine(startX, startY, endX, endY, colorVal);
-    }
-
-    lastX = endX;
-    lastY = endY;
+  function _viewPrint(top, bottom) {
+    statements.viewPrint(top, bottom);
+    if (top !== undefined || usesCells) useCells();
   }
 
-  function _circle(x, y, r, c, isStep, startAngle, endAngle, aspect) {
-    if (!ctx) return;
-
-    // Handle STEP - center is relative to last point
-    const centerX = isStep ? lastX + x : x;
-    const centerY = isStep ? lastY + y : y;
-
-    const colorVal = _cssColor(c);
-    const isGiven = (value) => value !== undefined && value !== 'undefined';
-
-    // Aspect ratio handling (stretch circle into ellipse)
-    const aspectRatio = isGiven(aspect) ? parseFloat(aspect) : 1;
-    const radiusX = Number(r);
-    const radiusY = aspectRatio > 0 ? radiusX * aspectRatio : radiusX;
-    if (radiusX < 0) throw new RangeError('Illegal function call');
-
-    // Angles are radians, 0 = right, and arcs run counter-clockwise from start
-    // to end. A negative angle also draws a line from that end to the centre.
-    const FULL_TURN = 2 * Math.PI;
-    const start = isGiven(startAngle) ? parseFloat(startAngle) : 0;
-    const end = isGiven(endAngle) ? parseFloat(endAngle) : FULL_TURN;
-    let span = Math.abs(end) - Math.abs(start);
-    if (span < 0) span += FULL_TURN;
-    const isInArc = (dx, dy) => {
-      if (span >= FULL_TURN) return true;
-      const angle = Math.atan2(-dy / (radiusY || 1), dx / (radiusX || 1)) - Math.abs(start);
-      return angle - FULL_TURN * Math.floor(angle / FULL_TURN) <= span;
-    };
-
-    _plotEllipse(centerX, centerY, radiusX, radiusY, isInArc, colorVal);
-    for (const angle of span < FULL_TURN ? [start, end] : []) {
-      const dx = radiusX * Math.cos(Math.abs(angle));
-      const dy = -radiusY * Math.sin(Math.abs(angle));
-      if (angle < 0) _plotLine(centerX, centerY, centerX + dx, centerY + dy, colorVal);
-    }
-
-    lastX = centerX;
-    lastY = centerY;
+  function _dest(handle) {
+    statements.dest(handle === CONSOLE_HANDLE ? 0 : handle);
+    syncColors();
   }
 
-  function setWidth(cols, rows) {
-    // Text mode width setting - stubs for now
-    // Could adjust CSS font-size in future
-    console.log('WIDTH', cols, rows);
+  // WINDOW for programs that were translated by QBJS.
+  function _window(screenCoords, x0, y0, x1, y1) {
+    if (x0 === undefined) statements.window();
+    else statements.window(x0, y0, x1, y1, Boolean(screenCoords));
   }
 
   function formatRuntimeErrorText(msg) {
@@ -1797,6 +1277,7 @@
     const span = document.createElement('span');
     span.textContent = formatRuntimeErrorText(msg);
     span.style.color = '#FF5555';
+    if (isOnCanvas()) span.style.backgroundColor = '#000000';
     screen.appendChild(span);
   }
 
@@ -1830,7 +1311,8 @@
   // INPUT FUNCTIONS
   // =========================================================================
 
-  async function input(prompt = '') {
+  /** @param {string} [prompt] @param {boolean} [staysOnLine] INPUT ; leaves the cursor behind the answer */
+  async function input(prompt = '', staysOnLine = false) {
     return new Promise((resolve) => {
       flushPrintBatch(); // Force flush so prompt appears before input box
       const promptParts = splitPromptText(prompt);
@@ -1849,6 +1331,30 @@
         flushPrintBatch();
       }
 
+      const finish = (value) => {
+        const shownText = toDisplayText(promptParts.inlineText || '') + value;
+        const echoedContent = staysOnLine
+          ? shownText
+          : appendCrtNewline(shownText, { decodeEscapedControls: false });
+        emitOutputChunk(echoedContent, {
+          kind: 'input_echo',
+          newline: !staysOnLine,
+          promptId,
+          prompt: promptParts.inlineText || '',
+          value,
+        });
+        emitRuntimeEvent('prompt_close', {
+          promptId,
+          value,
+        });
+        resolve(usesLatinText ? value : _convertTo437(value));
+        return echoedContent;
+      };
+      if (isOnCanvas()) {
+        readLineOnCanvas(promptParts.inlineText, staysOnLine, finish);
+        return;
+      }
+
       // Create input line container (inline to stay on same line)
       const inputLine = document.createElement('span');
       inputLine.className = 'input-line';
@@ -1857,7 +1363,7 @@
       if (promptParts.inlineText) {
         const promptSpan = document.createElement('span');
         promptSpan.className = 'prompt';
-        promptSpan.textContent = promptParts.inlineText;
+        promptSpan.textContent = toDisplayText(promptParts.inlineText);
         promptSpan.style.color = _cssColor();
         // Apply color-matched glow
         if (_hasGlow(fgColor)) {
@@ -1886,54 +1392,60 @@
       // Use named handler for proper cleanup
       function handleKeydown(e) {
         if (e.key === 'Enter') {
-          const value = inputEl.value;
-          const echoedContent = appendCrtNewline(
-            (promptParts.inlineText || '') + value,
-            { decodeEscapedControls: false },
-          );
-
           // Remove event listener to prevent memory leak
           inputEl.removeEventListener('keydown', handleKeydown);
 
           // Replace input line with static text (prompt + value + newline)
-          const resultSpan = createSpan(echoedContent);
-          inputLine.replaceWith(resultSpan);
-          cursorCol = 1;
+          const { value } = inputEl;
+          statements.print((promptParts.inlineText || '') + value, !staysOnLine);
+          inputLine.replaceWith(createSpan(finish(value)));
           screen.scrollTop = screen.scrollHeight;
-          emitOutputChunk(echoedContent, {
-            kind: 'input_echo',
-            newline: true,
-            promptId,
-            prompt: promptParts.inlineText || '',
-            value,
-          });
-          emitRuntimeEvent('prompt_close', {
-            promptId,
-            value,
-          });
-
-          resolve(value);
         }
       }
       inputEl.addEventListener('keydown', handleKeydown);
     });
   }
 
-  function inkey() {
-    // QBasic INKEY$ returns only first character (or 2-char extended key code)
-    if (keyBuffer.length === 0) return '';
+  /** Reads a line for INPUT where the canvas shows the text. */
+  function readLineOnCanvas(prompt, staysOnLine, onDone) {
+    if (prompt) statements.print(prompt, false);
+    // The field takes the keys, so that input methods and pasting work.
+    const field = document.createElement('input');
+    field.type = 'text';
+    field.className = 'cmd-input canvas-input';
+    monitor.appendChild(field);
+    field.focus();
 
-    // Check for extended key (starts with \x00)
-    if (keyBuffer.charCodeAt(0) === 0 && keyBuffer.length >= 2) {
-      const key = keyBuffer.substring(0, 2);
-      keyBuffer = keyBuffer.substring(2);
-      return key;
-    }
-
-    // Return single character
-    const key = keyBuffer.charAt(0);
-    keyBuffer = keyBuffer.substring(1);
-    return key;
+    let { row, column } = qbScreen.cursor();
+    let shownLength = 0;
+    const show = (hasCursor) => {
+      const page = qbScreen.target;
+      const columns = qbScreen.columns();
+      const caret = field.selectionStart ?? field.value.length;
+      const value = usesLatinText ? field.value : _convertTo437(field.value);
+      const text = hasCursor ? value.slice(0, caret) + '_' + value.slice(caret + 1) : value;
+      const length = Math.max(text.length, shownLength);
+      shownLength = text.length;
+      // What does not fit scrolls the screen, and the line goes up with it.
+      const lastRow = row + Math.floor((column - 2 + length) / columns);
+      statements.locate(row, column);
+      statements.print(text.padEnd(length), false);
+      row = Math.max(1, row - Math.max(0, lastRow - page.bottom));
+      const end = column - 1 + value.length;
+      statements.locate(Math.min(page.bottom, row + Math.floor(end / columns)), (end % columns) + 1);
+    };
+    show(true);
+    const update = () => show(true);
+    field.addEventListener('input', update);
+    field.addEventListener('keyup', update);
+    field.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      show(false);
+      if (!staysOnLine) statements.print('', true);
+      field.remove();
+      onDone(field.value);
+    });
   }
 
   // =========================================================================
@@ -2210,182 +1722,6 @@
   }
 
   // =========================================================================
-  // GRAPHICS: PAINT (Optimized Scanline Flood Fill)
-  // =========================================================================
-
-  // Pre-computed RGB cache for colors
-  const _colorRGBCache = new Map();
-
-  function _getColorRGB(color) {
-    const colorIndex = _colorNumber(color);
-    if (colorIndex > 255) {
-      return {
-        r: (colorIndex >>> 16) & 255,
-        g: (colorIndex >>> 8) & 255,
-        b: colorIndex & 255,
-      };
-    }
-    if (_colorRGBCache.has(colorIndex)) {
-      return _colorRGBCache.get(colorIndex);
-    }
-    const hex = COLORS[colorIndex];
-    const rgb = _hexToRgbFast(hex);
-    _colorRGBCache.set(colorIndex, rgb);
-    return rgb;
-  }
-
-  function _hexToRgbFast(hex) {
-    // Fast hex parse without regex
-    const val = parseInt(hex.slice(1), 16);
-    return {
-      r: (val >> 16) & 255,
-      g: (val >> 8) & 255,
-      b: val & 255,
-    };
-  }
-
-  /**
-   * The colours a see-through border leaves on a background: one for each time
-   * it was drawn over the same pixel, as at the corners of a shape.
-   */
-  function _blendedBorderColors(border, background, alpha) {
-    const colors = [];
-    let last = background;
-    for (let layer = 0; layer < 255; layer++) {
-      const next = {
-        r: last.r + (border.r - last.r) * alpha,
-        g: last.g + (border.g - last.g) * alpha,
-        b: last.b + (border.b - last.b) * alpha,
-      };
-      const change = Math.max(
-        Math.abs(next.r - last.r),
-        Math.abs(next.g - last.g),
-        Math.abs(next.b - last.b),
-      );
-      if (change < 0.5) break;
-      colors.push(next);
-      last = next;
-    }
-    return colors;
-  }
-
-  function _paint(x, y, fillColor, borderColor) {
-    if (!ctx) return;
-
-    x = x | 0;
-    y = y | 0;
-
-    const width = canvas.width;
-    const height = canvas.height;
-
-    // Bounds check
-    if (x < 0 || x >= width || y < 0 || y >= height) return;
-
-    // Safety limit for very large canvases
-    const maxPixels = width * height;
-    if (maxPixels > 2000000) {
-      console.warn('[QBasic Runtime] PAINT: Canvas too large, skipping');
-      return;
-    }
-
-    const imageData = ctx.getImageData(0, 0, width, height);
-    const data = imageData.data;
-
-    // Use cached RGB values
-    const fillRGB = _getColorRGB(fillColor !== undefined ? fillColor : fgColor);
-
-    // Get target color at starting point
-    const startIdx = (y * width + x) << 2;
-    const targetR = data[startIdx];
-    const targetG = data[startIdx + 1];
-    const targetB = data[startIdx + 2];
-
-    // Early exit if fill equals target
-    if (
-      fillRGB.r === targetR &&
-      fillRGB.g === targetG &&
-      fillRGB.b === targetB
-    ) {
-      return;
-    }
-
-    // Border color
-    let borderR = -1,
-      borderG = -1,
-      borderB = -1;
-    let hasBorder = false;
-    let blendedBorders = [];
-    if (borderColor !== undefined) {
-      const borderRGB = _getColorRGB(borderColor);
-      borderR = borderRGB.r;
-      borderG = borderRGB.g;
-      borderB = borderRGB.b;
-      hasBorder = true;
-      const borderNumber = _colorNumber(borderColor);
-      if (borderNumber > 255 && borderNumber >>> 24 < 255) {
-        blendedBorders = _blendedBorderColors(
-          borderRGB,
-          { r: targetR, g: targetG, b: targetB },
-          (borderNumber >>> 24) / 255,
-        );
-      }
-    }
-    // The canvas rounds each blend, so its colours can be off by a little.
-    const isBlendedBorder = (r, g, b) =>
-      (r !== targetR || g !== targetG || b !== targetB) &&
-      blendedBorders.some(
-        (color) =>
-          Math.abs(color.r - r) <= 2 && Math.abs(color.g - g) <= 2 && Math.abs(color.b - b) <= 2,
-      );
-
-    // Flood fill. A pixel is marked when it is pushed, so each one is handled
-    // once and the stack never holds more than all pixels.
-    const visited = new Uint8Array(maxPixels);
-    const stack = new Int32Array(maxPixels);
-    let stackPtr = 0;
-    const push = (key) => {
-      if (visited[key]) return;
-      visited[key] = 1;
-      stack[stackPtr++] = key;
-    };
-    push(y * width + x);
-
-    while (stackPtr > 0) {
-      const key = stack[--stackPtr];
-      const idx = key << 2;
-      const r = data[idx];
-      const g = data[idx + 1];
-      const b = data[idx + 2];
-
-      // Check boundary conditions
-      if (hasBorder) {
-        if (r === borderR && g === borderG && b === borderB) continue;
-        if (blendedBorders.length > 0 && isBlendedBorder(r, g, b)) continue;
-      } else {
-        if (r !== targetR || g !== targetG || b !== targetB) continue;
-      }
-
-      // Fill pixel
-      data[idx] = fillRGB.r;
-      data[idx + 1] = fillRGB.g;
-      data[idx + 2] = fillRGB.b;
-      data[idx + 3] = 255;
-
-      const column = key % width;
-      if (column + 1 < width) push(key + 1);
-      if (column > 0) push(key - 1);
-      if (key + width < maxPixels) push(key + width);
-      if (key >= width) push(key - width);
-    }
-
-    ctx.putImageData(imageData, 0, 0);
-  }
-
-  function _hexToRgb(hex) {
-    return _hexToRgbFast(hex);
-  }
-
-  // =========================================================================
   // PRINT USING — QB64-compatible format string handler
   // =========================================================================
 
@@ -2421,6 +1757,7 @@
 
   /** Rounds like QB64: halves of the decimal number go away from zero. */
   function _usingDigits(value, decimals) {
+    if (typeof value === 'bigint') return String(value) + (decimals ? '.' + '0'.repeat(decimals) : '');
     if (value >= 1e21) return BigInt(value).toString() + (decimals ? '.' + '0'.repeat(decimals) : '');
     const shifted = Number(`${Number(value.toPrecision(15))}e${decimals}`);
     if (!Number.isFinite(shifted) || shifted > 1e15) return value.toFixed(decimals);
@@ -2429,6 +1766,7 @@
 
   function _formatUsingNumber(field, value) {
     const number = Number(value) || 0;
+    const size64 = typeof value === 'bigint' ? (value < 0n ? -value : value) : Math.abs(number);
     const isNegative = number < 0;
     const decimals = Math.max(0, field.decimals);
     let sign = '';
@@ -2440,7 +1778,10 @@
     if (field.exponent) {
       // One place is kept for the sign; the other digits are all used.
       const places = Math.max(0, field.integerWidth - (field.plus || field.trailing ? 0 : 1));
-      let power = number === 0 ? 0 : Math.floor(Math.log10(Math.abs(number))) - places + 1;
+      // A _FLOAT below 1 keeps its zero in front: 0.33F+00.
+      let size = number === 0 ? 0 : Math.floor(Math.log10(Math.abs(number)));
+      if (value?.exponentLetter === 'F') size = Math.max(0, size);
+      let power = number === 0 ? 0 : size - places + 1;
       digits = _usingDigits(Math.abs(number) / 10 ** power, decimals);
       if (digits.split('.')[0].replace(/^0$/, '').length > places) {
         power++;
@@ -2449,7 +1790,7 @@
       exponent =
         (value?.exponentLetter || 'E') + (power < 0 ? '-' : '+') + String(Math.abs(power)).padStart(field.exponent, '0');
     } else {
-      digits = _usingDigits(Math.abs(number), decimals);
+      digits = _usingDigits(size64, decimals);
     }
 
     let [integer, fraction] = digits.split('.');
@@ -2504,410 +1845,155 @@
   }
 
   // =========================================================================
-  // WRITE # helpers — QB64 CSV quoting
+  // FILES OF THE PROGRAM - pictures, sounds and fonts next to the source file
   // =========================================================================
 
-  function _writeQuoted(val) {
-    if (typeof val === 'string') return '"' + val.replace(/"/g, '""') + '"';
-    return String(val);
+  const FILE_REQUEST_TIMEOUT_MS = 10000;
+  const fileRequests = new Map();
+  let nextFileRequest = 1;
+
+  /** Asks the extension for a file in the folder of the program; null without one. */
+  function readProgramFile(name) {
+    return new Promise((resolve) => {
+      const id = nextFileRequest++;
+      const finish = (data) => {
+        fileRequests.delete(id);
+        clearTimeout(timer);
+        resolve(typeof data === 'string' ? atob(data) : null);
+      };
+      const timer = setTimeout(finish, FILE_REQUEST_TIMEOUT_MS);
+      fileRequests.set(id, finish);
+      vscode.postMessage({ type: 'read_file', id, name: String(name) });
+    });
   }
 
-  async function _writeFileLine(fileNum, line) {
-    const fh = fileHandles[fileNum];
-    if (!fh) throw new Error('File not open (#' + fileNum + ')');
-    assertFileWritable(fh);
-    fh.content += line + FILE_NEWLINE;
-    setVfsFile(fh.filename, fh.content);
-    fh.position = fh.content.length;
+  /** The URL of a file: a web address, a file of the program, or one from the disk. */
+  async function _assetUrl(name, type) {
+    const text = String(name ?? '');
+    if (/^(?:https?|data|blob):/i.test(text)) return text;
+    const bytes = hasVfsFile(text) ? getVfsFile(text) : await readProgramFile(text);
+    return bytes === null ? null : `data:${type};base64,${btoa(bytes)}`;
   }
 
   // =========================================================================
-  // FONT SYSTEM — _LOADFONT / _FREEFONT / _FONT / _FONTWIDTH / _FONTHEIGHT
+  // FONTS
   // =========================================================================
 
-  const _fontHandles = new Map();
-  let _nextFontHandle = 1;
-  let _currentFontHandle = 0;
+  const WINDOWS_FONTS = {
+    arial: 'Arial', arialbd: 'bold Arial', cour: 'Courier New', courbd: 'bold Courier New', times: 'Times New Roman',
+    timesbd: 'bold Times New Roman', verdana: 'Verdana', tahoma: 'Tahoma', consola: 'Consolas', calibri: 'Calibri',
+    comic: 'Comic Sans MS', georgia: 'Georgia', impact: 'Impact', lucon: 'Lucida Console', segoeui: 'Segoe UI',
+    trebuc: 'Trebuchet MS', leelawad: 'Leelawadee', leelawui: 'Leelawadee UI', cordia: 'Cordia New', angsa: 'Angsana New',
+  };
+  let nextFontFace = 1;
 
-  async function _loadFont(filename, size, opts) {
-    const name = String(filename || '');
-    const sizePx = isNaN(Number(size)) ? String(size) : Number(size) + 'px';
-    const id = _nextFontHandle++;
+  const fontContext = () => document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+
+  /** The family of a font that this computer has, or null. */
+  function installedFont(name) {
+    const base = String(name).split(/[\\/]/).pop().replace(/\.\w+$/, '');
+    const known = WINDOWS_FONTS[base.toLowerCase()] || base;
+    const family = known.replace(/^bold /, '');
+    const context = fontContext();
+    const width = (font) => {
+      context.font = `64px ${font}`;
+      return context.measureText('mmmMMMiiilllWWW1234').width;
+    };
+    const isInstalled = ['monospace', 'serif'].some((other) => width(`"${family}", ${other}`) !== width(other));
+    return isInstalled ? { family, isBold: known !== family } : null;
+  }
+
+  async function _loadFont(filename, size, options = '') {
+    const height = Math.trunc(Number(size));
+    if (!(height > 0)) throw runtimeFailure(5);
+    const words = String(options).toUpperCase();
+    let font = null;
     try {
-      const nl = name.toLowerCase();
-      let fontName;
-      if (nl.startsWith('http://') || nl.startsWith('https://') || nl.startsWith('data:')) {
-        fontName = 'QBFont_' + id;
-        const ff = new window.FontFace(fontName, 'url(' + name + ')');
-        document.fonts.add(ff);
-        await ff.load();
-      } else if (hasVfsFile(name)) {
-        fontName = 'QBFont_' + id;
-        const ff = new window.FontFace(fontName, 'url(data:font/truetype;base64,' + btoa(getVfsFile(name)) + ')');
-        document.fonts.add(ff);
-        await ff.load();
+      const url = await _assetUrl(filename, 'font/ttf');
+      if (url) {
+        font = { family: 'QBFont' + nextFontFace++, isBold: false };
+        const face = new window.FontFace(font.family, `url(${url})`);
+        document.fonts.add(await face.load());
       } else {
-        fontName = name;
+        font = installedFont(filename);
       }
-      const mc = ctx || document.createElement('canvas').getContext('2d');
-      mc.font = sizePx + ' ' + fontName;
-      const tm = mc.measureText('M');
-      const h = tm.fontBoundingBoxAscent !== undefined
-        ? tm.fontBoundingBoxAscent + tm.fontBoundingBoxDescent
-        : (tm.actualBoundingBoxAscent + tm.actualBoundingBoxDescent) + 2;
-      const w = mc.measureText('W').width !== mc.measureText('i').width ? 0 : tm.width;
-      _fontHandles.set(id, { name: fontName, size: sizePx, style: String(opts || ''), width: w, height: Math.ceil(h) });
-      return id;
-    } catch (_e) {
-      console.warn('[Font] Failed to load:', name, _e);
-      return 0;
+    } catch (error) {
+      console.warn('[Font] Failed to load:', filename, error);
+      font = null;
     }
+    if (!font) return 0;
+
+    const style = [words.includes('ITALIC') && 'italic', (font.isBold || words.includes('BOLD')) && 'bold'];
+    const css = (pixels) => `${style.filter(Boolean).join(' ')} ${pixels}px "${font.family}"`.trim();
+    const context = fontContext();
+    context.font = css(100);
+    const box = context.measureText('Mg');
+    const pixels = (height * 100) / (box.fontBoundingBoxAscent + box.fontBoundingBoxDescent);
+    const baseline = Math.round((box.fontBoundingBoxAscent * pixels) / 100);
+    context.font = css(pixels);
+    const cell = words.includes('MONOSPACE') ? Math.ceil(context.measureText('W').width) : 0;
+    const toText = (text) => toDisplayText(String(text));
+    const measure = (text) => cell * text.length || Math.ceil(context.measureText(toText(text)).width);
+    const rendered = new Map();
+    const render = (text) => {
+      if (rendered.has(text)) return rendered.get(text);
+      const width = Math.max(1, measure(text));
+      context.canvas.width = width;
+      context.canvas.height = height;
+      context.font = css(pixels);
+      context.fillStyle = '#ffffff';
+      if (cell) [...toText(text)].forEach((char, i) => context.fillText(char, i * cell, baseline));
+      else context.fillText(toText(text), 0, baseline);
+      if (words.includes('UNDERLINE')) context.fillRect(0, Math.min(height - 1, baseline + 1), width, 1);
+      const { data } = context.getImageData(0, 0, width, height);
+      const alpha = new Uint8Array(width * height);
+      for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * 4 + 3];
+      if (rendered.size > 500) rendered.clear();
+      rendered.set(text, { width, height, alpha });
+      return rendered.get(text);
+    };
+    return qbScreen.addFont({ width: cell, height, isSharp: words.includes('DONTBLEND'), render, measure });
   }
 
-  function _freeFont(handle) {
-    _fontHandles.delete(handle);
-    if (_currentFontHandle === handle) _currentFontHandle = 0;
+  // _UPRINTSTRING and its functions take text in UTF-8 (or 16, 32) bytes.
+  function decodeUnicode(text, encoding = 0) {
+    const bytes = Uint8Array.from(String(text), (char) => char.charCodeAt(0) & 255);
+    const kind = Math.trunc(Number(encoding) || 0);
+    if (kind === 0 || [...String(text)].some((char) => char > '\xff')) return toDisplayText(String(text));
+    if (kind === 32) {
+      const view = new DataView(bytes.buffer);
+      return Array.from({ length: bytes.length >> 2 }, (_, i) => String.fromCodePoint(view.getUint32(i * 4, true) % 0x110000)).join('');
+    }
+    return new TextDecoder(kind === 16 ? 'utf-16le' : 'utf-8').decode(bytes);
   }
 
-  function _setFont(handle, _imgHandle) {
-    _currentFontHandle = handle;
+  function _uprintString(x, y, text, maxWidth, encoding, font, handle) {
+    const oldFont = statements.getFont(handle);
+    if (font !== undefined) statements.font(font, handle);
+    let string = decodeUnicode(text, encoding);
+    if (Number(maxWidth) > 0) {
+      while (string && statements.printwidth(string, handle) > Number(maxWidth)) string = string.slice(0, -1);
+    }
+    statements.printstring(x, y, string, handle);
+    if (font !== undefined) statements.font(oldFont, handle);
   }
 
-  function _fontWidthFn(handle) {
-    return (_fontHandles.get(handle || _currentFontHandle) || {}).width || 8;
-  }
+  const _uprintWidth = (text, encoding) => statements.printwidth(decodeUnicode(text, encoding));
 
-  function _fontHeightFn(handle) {
-    return (_fontHandles.get(handle || _currentFontHandle) || {}).height || 16;
+  /** _UCHARPOS(text$, positions(), ...): how many characters, and where each one starts. */
+  function _ucharPos(text, positions, encoding) {
+    const string = decodeUnicode(text, encoding);
+    if (Array.isArray(positions)) {
+      for (let i = 0; i <= string.length && i < positions.length; i++) {
+        positions[i] = statements.printwidth(string.slice(0, i));
+      }
+    }
+    return string.length;
   }
 
   // =========================================================================
   // NEW RUNTIME FUNCTIONS - Additional QBasic/QB64 Commands
   // =========================================================================
-
-  // DRAW command - turtle graphics
-  async function _draw(cmdString) {
-    if (!ctx) return;
-
-    const cmds = String(cmdString).toUpperCase();
-    let i = 0;
-    let penDown = true;
-    let angle = 0; // 0 = right, 90 = down, 180 = left, 270 = up
-    let scale = 1;
-
-    function getNumber() {
-      let num = '';
-      while (i < cmds.length && /[0-9.-]/.test(cmds[i])) {
-        num += cmds[i++];
-      }
-      return parseFloat(num) || 0;
-    }
-
-    function move(dx, dy, draw) {
-      dx *= scale;
-      dy *= scale;
-      // Apply angle rotation
-      const rad = (angle * Math.PI) / 180;
-      const rx = dx * Math.cos(rad) - dy * Math.sin(rad);
-      const ry = dx * Math.sin(rad) + dy * Math.cos(rad);
-
-      const newX = lastX + rx;
-      const newY = lastY + ry;
-
-      if (draw && penDown) {
-        _plotLine(lastX, lastY, newX, newY, _cssColor());
-      }
-
-      lastX = newX;
-      lastY = newY;
-    }
-
-    // Safety limit to prevent infinite loops
-    const maxIterations = cmds.length * 10;
-    let iterations = 0;
-
-    while (i < cmds.length && iterations++ < maxIterations) {
-      const c = cmds[i++];
-      if (c === ' ') continue;
-
-      try {
-        switch (c) {
-          case 'U':
-            move(0, -getNumber(), true);
-            break;
-          case 'D':
-            move(0, getNumber(), true);
-            break;
-          case 'L':
-            move(-getNumber(), 0, true);
-            break;
-          case 'R':
-            move(getNumber(), 0, true);
-            break;
-          case 'E': {
-            const n = getNumber();
-            move(n, -n, true);
-            break;
-          }
-          case 'F': {
-            const n = getNumber();
-            move(n, n, true);
-            break;
-          }
-          case 'G': {
-            const n = getNumber();
-            move(-n, n, true);
-            break;
-          }
-          case 'H': {
-            const n = getNumber();
-            move(-n, -n, true);
-            break;
-          }
-          case 'M': {
-            // Move absolute or relative
-            let relative = false;
-            if (cmds[i] === '+' || cmds[i] === '-') {
-              relative = cmds[i] === '+' || cmds[i] === '-';
-              if (cmds[i] === '+') i++;
-            }
-            const x = getNumber();
-            if (cmds[i] === ',') i++;
-            const y = getNumber();
-            if (relative || cmds[i - 1] === '-' || cmds[i - 2] === '+') {
-              move(x, y, true);
-            } else {
-              if (penDown) {
-                _plotLine(lastX, lastY, x, y, _cssColor());
-              }
-              lastX = x;
-              lastY = y;
-            }
-            break;
-          }
-          case 'B':
-            penDown = false;
-            break; // Blank (move without drawing)
-          case 'N':
-            break; // Return to start after line (not fully implemented)
-          case 'A':
-            angle = getNumber() * 90;
-            break; // Angle (0-3)
-          case 'T':
-            angle = getNumber();
-            break; // Turn angle
-          case 'C':
-            fgColor = _colorNumber(getNumber());
-            break; // Color
-          case 'S':
-            scale = Math.max(0.1, getNumber() / 4);
-            break; // Scale with minimum
-          case 'P': {
-            const _fill = getNumber();
-            if (cmds[i] === ',') i++;
-            getNumber();
-            break;
-          } // Paint
-          default:
-            break; // Ignore unknown commands
-        }
-      } catch (_e) {
-        console.warn('[DRAW] Error processing command:', c);
-      }
-    }
-
-    if (iterations >= maxIterations) {
-      console.warn('[DRAW] Iteration limit reached');
-    }
-  }
-
-  // VIEW - set graphics viewport
-  function _view(x1, y1, x2, y2, fill, border) {
-    if (!ctx) return;
-    // Store viewport for clipping
-    if (x1 !== undefined) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(x1, y1, x2 - x1, y2 - y1);
-      ctx.clip();
-      if (fill !== undefined) {
-        ctx.fillStyle = _cssColor(fill);
-        ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
-      }
-      if (border !== undefined) {
-        ctx.strokeStyle = _cssColor(border);
-        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-      }
-    } else {
-      ctx.restore();
-    }
-  }
-
-  // VIEW PRINT - set text viewport
-  function _viewPrint(top, bottom) {
-    // Store text viewport limits
-    console.log('VIEW PRINT', top || 1, 'TO', bottom || 25);
-  }
-
-  // WINDOW - set logical coordinate system (placeholder - real implementation below)
-
-  // PALETTE - set color palette
-  function _palette(attr, color) {
-    if (attr !== undefined && color !== undefined) {
-      // In 32-bit mode, palette is direct RGB
-      COLORS[attr & 15] = '#' + (color & 0xffffff).toString(16).padStart(6, '0');
-    } else {
-      // Reset palette to default
-      for (let i = 0; i < 16; i++) {
-        COLORS[i] = DEFAULT_COLORS[i];
-      }
-    }
-    _glowCache.clear();
-  }
-
-  function _paletteUsing(arr) {
-    // Set multiple palette entries from array
-    if (Array.isArray(arr)) {
-      for (let i = 0; i < Math.min(arr.length, 16); i++) {
-        COLORS[i] = '#' + (arr[i] & 0xffffff).toString(16).padStart(6, '0');
-      }
-      _glowCache.clear();
-    }
-  }
-
-  // PCOPY - copy screen page
-  function _pcopy(src, dst) {
-    console.log('PCOPY', src, 'TO', dst, '- single page in web mode');
-  }
-
-  // File system helpers (VFS-based)
-  async function _rename(oldName, newName) {
-    const currentName = normalizeVfsPath(oldName);
-    const nextName = normalizeVfsPath(newName);
-
-    if (currentName && nextName && hasVfsFile(currentName)) {
-      vfs[nextName] = getVfsFile(currentName);
-      delete vfs[currentName];
-      _saveVFS();
-    }
-  }
-
-  async function _kill(filename) {
-    removeVfsFile(filename);
-  }
-
-  async function _mkdir(dirname) {
-    try {
-      const directoryName = normalizeVfsPath(dirname);
-      if (!directoryName) return;
-      vfs[VFS_DIR_PREFIX + directoryName] = true;
-      _saveVFS();
-    } catch (_e) {
-      console.error('[VFS] MKDIR error:', _e);
-    }
-  }
-
-  async function _rmdir(dirname) {
-    try {
-      const directoryName = normalizeVfsPath(dirname);
-      if (!directoryName) return;
-      delete vfs[VFS_DIR_PREFIX + directoryName];
-      _saveVFS();
-    } catch (_e) {
-      console.error('[VFS] RMDIR error:', _e);
-    }
-  }
-
-  async function _chdir(dirname) {
-    const directoryName = normalizeVfsPath(dirname || '.');
-    if (!directoryName) return;
-    if (!hasVfsDirectory(directoryName)) {
-      throw new Error('Directory not found: ' + String(dirname));
-    }
-    currentVfsDir = directoryName;
-  }
-
-  async function _files(spec) {
-    try {
-      const files = listCurrentDirectoryVfsFiles(spec || '*');
-      if (files.length === 0) {
-        print('(no files)', true);
-      } else {
-        files.forEach((f) => print(f, true));
-      }
-    } catch (_e) {
-      console.error('[VFS] FILES error:', _e);
-    }
-  }
-
-  function _seek(fileNum, pos) {
-    try {
-      if (fileHandles[fileNum]) {
-        fileHandles[fileNum].position = Math.max(0, (pos || 1) - 1); // 1-based, clamp to 0
-      }
-    } catch (_e) {
-      console.error('[VFS] SEEK error:', _e);
-    }
-  }
-
-  function _lock(fileNum, start, end) {
-    const fh = fileHandles[fileNum];
-    if (fh) {
-      fh.lock = {
-        start: start ?? null,
-        end: end ?? null,
-      };
-    }
-  }
-
-  function _unlock(fileNum, _start, _end) {
-    const fh = fileHandles[fileNum];
-    if (fh) {
-      delete fh.lock;
-    }
-  }
-
-  async function _resetFiles() {
-    try {
-      for (const fileNum of Object.keys(fileHandles)) {
-        await vfsClose(fileNum);
-      }
-    } catch (_e) {
-      console.error('[VFS] RESET error:', _e);
-    }
-  }
-
-  function _fileExists(filename) {
-    return hasVfsFile(filename);
-  }
-
-  function _dirExists(dirname) {
-    return hasVfsDirectory(dirname);
-  }
-
-  function _cwd$() {
-    return currentVfsDir;
-  }
-
-  function _startdir$() {
-    return startVfsDir;
-  }
-
-  function _dir$(spec) {
-    if (spec !== undefined && String(spec).length > 0) {
-      dirSearchPattern = String(spec);
-      dirSearchMatches = listCurrentDirectoryVfsFiles(dirSearchPattern);
-      dirSearchIndex = 0;
-    } else if (dirSearchPattern == null) {
-      return '';
-    }
-
-    if (dirSearchIndex >= dirSearchMatches.length) {
-      return '';
-    }
-
-    return dirSearchMatches[dirSearchIndex++] || '';
-  }
 
   function _command$() {
     return '';
@@ -3006,55 +2092,10 @@
     };
   }
 
-  function _memimage(handle) {
-    const imageHandle = images.get(Number(handle));
-    if (!imageHandle?.ctx || !imageHandle?.canvas) {
-      return _createMemBlock(new Uint8Array(0), {
-        byteLength: 0,
-        type: '_MEMIMAGE',
-        imageHandle: Number(handle) || 0,
-      });
-    }
-
-    const imageData = imageHandle.ctx.getImageData(
-      0,
-      0,
-      imageHandle.canvas.width,
-      imageHandle.canvas.height,
-    );
-    const view = new Uint8Array(
-      imageData.data.buffer,
-      imageData.data.byteOffset,
-      imageData.data.byteLength,
-    );
-
-    return _createMemBlock(view, {
-      byteLength: view.length,
-      type: '_MEMIMAGE',
-      imageHandle: Number(handle) || 0,
-      sync() {
-        imageHandle.ctx.putImageData(imageData, 0, 0);
-      },
-    });
-  }
-
   // Shell stub
   async function _shell(cmd) {
     console.log('SHELL', cmd || '(interactive)', '- not supported in web');
     showError('SHELL command not available in web mode');
-  }
-
-  // Fullscreen
-  function _fullscreen(mode) {
-    try {
-      if (mode === 0) {
-        document.exitFullscreen?.();
-      } else {
-        document.documentElement.requestFullscreen?.();
-      }
-    } catch (_e) {
-      console.warn('[Fullscreen] Not supported:', _e);
-    }
   }
 
   function _ensureRuntimeFavicon() {
@@ -3068,15 +2109,6 @@
       document.head.appendChild(link);
     }
     return link;
-  }
-
-  function _applyIconFromHandle(handle) {
-    const numericHandle = Number(handle);
-    const imageHandle = images.get(numericHandle);
-    if (!imageHandle?.canvas) return false;
-    const link = _ensureRuntimeFavicon();
-    link.href = imageHandle.canvas.toDataURL('image/png');
-    return true;
   }
 
   function _screenMove(x, y) {
@@ -3106,145 +2138,6 @@
   function _icon(handle) {
     if (handle === undefined) return false;
     return _applyIconFromHandle(handle);
-  }
-
-  function _getActiveDrawSurface(handle) {
-    const numericHandle = Number(handle);
-    if (Number.isFinite(numericHandle) && images.has(numericHandle)) {
-      return images.get(numericHandle);
-    }
-
-    if (_destImage && images.has(_destImage)) {
-      return images.get(_destImage);
-    }
-
-    if (!ctx || !canvas) return null;
-    return {
-      canvas,
-      ctx,
-      width: canvas.width,
-      height: canvas.height,
-    };
-  }
-
-  function _normalizeColorMatch(color) {
-    if (color === undefined || color === null || color === '') {
-      return null;
-    }
-
-    const numeric = Number(color);
-    if (!Number.isFinite(numeric)) {
-      return null;
-    }
-
-    if (Number.isInteger(numeric) && numeric >= 0 && numeric < COLORS.length) {
-      const [r, g, b] = _parsePaletteHex(COLORS[numeric & 15]);
-      return { r, g, b };
-    }
-
-    const packed = Math.trunc(numeric) >>> 0;
-    return {
-      r: (packed >>> 16) & 0xff,
-      g: (packed >>> 8) & 0xff,
-      b: packed & 0xff,
-    };
-  }
-
-  function _buildColorMatcher(color, start, end) {
-    const hasRange =
-      start !== undefined &&
-      start !== null &&
-      start !== 'undefined' &&
-      end !== undefined &&
-      end !== null &&
-      end !== 'undefined';
-
-    if (hasRange) {
-      const startIndex = Math.trunc(Number(start));
-      const endIndex = Math.trunc(Number(end));
-      const colors = new Set();
-
-      if (
-        Number.isFinite(startIndex) &&
-        Number.isFinite(endIndex) &&
-        startIndex >= 0 &&
-        endIndex >= 0 &&
-        startIndex < COLORS.length &&
-        endIndex < COLORS.length
-      ) {
-        const from = Math.min(startIndex, endIndex);
-        const to = Math.max(startIndex, endIndex);
-        for (let index = from; index <= to; index++) {
-          const rgb = _normalizeColorMatch(index);
-          if (rgb) colors.add(`${rgb.r},${rgb.g},${rgb.b}`);
-        }
-      } else {
-        const startColor = _normalizeColorMatch(start);
-        const endColor = _normalizeColorMatch(end);
-        if (startColor) colors.add(`${startColor.r},${startColor.g},${startColor.b}`);
-        if (endColor) colors.add(`${endColor.r},${endColor.g},${endColor.b}`);
-      }
-
-      return (r, g, b) => colors.has(`${r},${g},${b}`);
-    }
-
-    const target = _normalizeColorMatch(color);
-    if (!target) {
-      return () => true;
-    }
-
-    return (r, g, b) => r === target.r && g === target.g && b === target.b;
-  }
-
-  function _mutateSurfacePixels(handle, mutator) {
-    const surface = _getActiveDrawSurface(handle);
-    if (!surface?.ctx || !surface?.canvas) return false;
-    if (!surface.canvas.width || !surface.canvas.height) return false;
-
-    try {
-      const imageData = surface.ctx.getImageData(
-        0,
-        0,
-        surface.canvas.width,
-        surface.canvas.height,
-      );
-      const { data } = imageData;
-      let changed = false;
-
-      for (let index = 0; index < data.length; index += 4) {
-        changed = mutator(data, index) || changed;
-      }
-
-      if (changed) {
-        surface.ctx.putImageData(imageData, 0, 0);
-      }
-
-      return changed;
-    } catch (error) {
-      console.warn('[QBasic Runtime] Pixel mutation skipped:', error);
-      return false;
-    }
-  }
-
-  // _DEST and _SOURCE for image operations
-  let _destImage = 0;
-  let _sourceImage = 0;
-
-  function _dest(handle) {
-    _destImage = handle;
-  }
-
-  function _source(handle) {
-    _sourceImage = handle;
-  }
-
-  function _font(fontHandle, imgHandle) {
-    console.log(
-      '_FONT',
-      fontHandle,
-      imgHandle,
-      '- custom fonts not yet supported',
-    );
   }
 
   function _memfree(mem) {
@@ -3283,36 +2176,6 @@
       offset,
       Math.min(view.length, offset + byteCount),
     );
-  }
-
-  // Alpha/Transparency
-  function _setAlpha(alpha, color, start, end, img) {
-    const alphaValue = _normalizeByte(alpha);
-    const matchesColor = _buildColorMatcher(color, start, end);
-    return _mutateSurfacePixels(img, (data, index) => {
-      if (!matchesColor(data[index], data[index + 1], data[index + 2])) {
-        return false;
-      }
-      if (data[index + 3] === alphaValue) {
-        return false;
-      }
-      data[index + 3] = alphaValue;
-      return true;
-    });
-  }
-
-  function _clearColor(color, img) {
-    const matchesColor = _buildColorMatcher(color);
-    return _mutateSurfacePixels(img, (data, index) => {
-      if (!matchesColor(data[index], data[index + 1], data[index + 2])) {
-        return false;
-      }
-      if (data[index + 3] === 0) {
-        return false;
-      }
-      data[index + 3] = 0;
-      return true;
-    });
   }
 
   // =========================================================================
@@ -3672,55 +2535,6 @@
   }
 
   // =========================================================================
-  // WINDOW COORDINATE SYSTEM (QBJS/QB64 Compatibility)
-  // =========================================================================
-
-  /** @type {[boolean|number, number, number]} */
-  let _windowAspect = [false, 1, 1]; // [active, factorX, orientY*factorY]
-  let _windowDef = [0, 0, 0, 0]; // [x0, y0, x1, y1]
-
-  function _window(screenCoords, x0, y0, x1, y1) {
-    if (screenCoords === undefined && x0 === undefined) {
-      _windowAspect[0] = false;
-      return;
-    }
-    const canvasW = canvas ? canvas.width : 640;
-    const canvasH = canvas ? canvas.height : 400;
-    const factorX = Math.abs(x1 - x0) / canvasW;
-    const factorY = Math.abs(y1 - y0) / canvasH;
-    const orientY = screenCoords ? 1 : -1;
-    _windowAspect[0] = factorY / factorX;
-    _windowAspect[1] = factorX;
-    _windowAspect[2] = orientY * factorY;
-    _windowDef[0] = x0;
-    _windowDef[1] = y0;
-    _windowDef[2] = x1;
-    _windowDef[3] = y1;
-  }
-
-  function _windowContendX(u, w) {
-    return w * (u - _windowDef[0]) / (_windowDef[2] - _windowDef[0]);
-  }
-
-  function _windowContendY(v, h) {
-    if (_windowAspect[2] < 0) {
-      return h - h * (v - _windowDef[1]) / (_windowDef[3] - _windowDef[1]);
-    }
-    return h * (v - _windowDef[1]) / (_windowDef[3] - _windowDef[1]);
-  }
-
-  function _windowUnContendX(u, w) {
-    return _windowDef[0] + u * (_windowDef[2] - _windowDef[0]) / w;
-  }
-
-  function _windowUnContendY(v, h) {
-    if (_windowAspect[2] < 0) {
-      return _windowDef[3] - (v / h) * (_windowDef[3] - _windowDef[1]);
-    }
-    return _windowDef[1] + (v / h) * (_windowDef[3] - _windowDef[1]);
-  }
-
-  // =========================================================================
   // DEGREE/RADIAN/GRADIAN CONVERSIONS (QBJS/QB64 Compatibility)
   // =========================================================================
 
@@ -3838,75 +2652,1197 @@
   _initCharMap();
 
   // =========================================================================
+  // MOUSE HANDLER
+  // =========================================================================
+
+  // What the program sees; _MOUSEINPUT moves on to the next message.
+  const mouse = { x: 0, y: 0, buttons: 0, wheel: 0, movementX: 0, movementY: 0 };
+  const MAX_MOUSE_MESSAGES = 512;
+  let mouseMessages = [];
+  let isMouseHidden = false;
+  let liveMouseButtons = 0;
+
+  const MOUSE_MASKS = [1, 4, 2]; // JS button (left, middle, right) -> QB mask
+
+  /** The place of the mouse on the screen of the program. */
+  function mousePosition(event) {
+    if (!isOnCanvas()) {
+      const rect = screen.getBoundingClientRect();
+      const { width, height } = qbScreen.shown;
+      return [
+        Math.min(width, Math.max(1, Math.floor((event.clientX - rect.left) / 9) + 1)),
+        Math.min(height, Math.max(1, Math.floor((event.clientY - rect.top) / 23.4) + 1)),
+      ];
+    }
+    // The picture keeps its shape, so there can be a border around it.
+    const rect = canvas.getBoundingClientRect();
+    const scale = Math.min(rect.width / canvas.width, rect.height / canvas.height) || 1;
+    const left = rect.left + (rect.width - canvas.width * scale) / 2;
+    const top = rect.top + (rect.height - canvas.height * scale) / 2;
+    const x = Math.max(0, Math.min(canvas.width - 1, Math.floor((event.clientX - left) / scale)));
+    const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((event.clientY - top) / scale)));
+    if (!qbScreen.shown.isText) return [x, y];
+    const { width, height } = qbScreen.shown;
+    return [Math.floor((x * width) / canvas.width) + 1, Math.floor((y * height) / canvas.height) + 1];
+  }
+
+  function addMouseMessage(event, wheel = 0) {
+    const [x, y] = mousePosition(event);
+    const message = {
+      x, y, wheel, buttons: liveMouseButtons, movementX: event.movementX || 0, movementY: event.movementY || 0,
+    };
+    const last = mouseMessages[mouseMessages.length - 1];
+    if (last && last.buttons === message.buttons && !last.wheel && !wheel) {
+      // Moves in a row are one message.
+      message.movementX += last.movementX;
+      message.movementY += last.movementY;
+      mouseMessages[mouseMessages.length - 1] = message;
+    } else if (mouseMessages.length < MAX_MOUSE_MESSAGES) {
+      mouseMessages.push(message);
+    }
+  }
+
+  document.addEventListener('mousemove', (event) => addMouseMessage(event), { passive: true });
+
+  document.addEventListener(
+    'mousedown',
+    (event) => {
+      liveMouseButtons |= MOUSE_MASKS[event.button] || 0;
+      addMouseMessage(event);
+    },
+    { passive: true },
+  );
+
+  document.addEventListener(
+    'mouseup',
+    (event) => {
+      liveMouseButtons &= ~(MOUSE_MASKS[event.button] || 0);
+      addMouseMessage(event);
+    },
+    { passive: true },
+  );
+
+  document.addEventListener('contextmenu', (event) => event.preventDefault());
+
+  function _mouseInput() {
+    const message = mouseMessages.shift();
+    if (!message) return 0;
+    Object.assign(mouse, message, {
+      wheel: mouse.wheel + message.wheel,
+      movementX: mouse.movementX + message.movementX,
+      movementY: mouse.movementY + message.movementY,
+    });
+    return -1;
+  }
+
+  function takeMouse(name) {
+    const value = mouse[name];
+    mouse[name] = 0;
+    return value;
+  }
+
+  function setCursorStyle(style) {
+    document.body.style.cursor = style;
+    if (canvas) canvas.style.cursor = style;
+  }
+
+  function _mouseHide() {
+    isMouseHidden = true;
+    setCursorStyle('none');
+  }
+
+  const CURSOR_STYLES = {
+    DEFAULT: 'default', LINK: 'pointer', TEXT: 'text', CROSSHAIR: 'crosshair', VERTICAL: 'ns-resize',
+    HORIZONTAL: 'ew-resize', TOPLEFT_BOTTOMRIGHT: 'nwse-resize', TOPRIGHT_BOTTOMLEFT: 'nesw-resize',
+  };
+
+  function _mouseShow(style) {
+    isMouseHidden = false;
+    setCursorStyle(CURSOR_STYLES[String(style || 'default').toUpperCase()] || style);
+  }
+
+  /** _MOUSECURSOR: a picture as the mouse pointer. */
+  function _mouseCursor(handle, x = 0, y = 0) {
+    isMouseHidden = false;
+    setCursorStyle(`url(${toCanvas(handle).toDataURL('image/png')}) ${Number(x) || 0} ${Number(y) || 0}, default`);
+  }
+
+  // Mouse wheel event - passive for better performance
+  document.addEventListener('wheel', (event) => addMouseMessage(event, Math.sign(event.deltaY)), {
+    passive: true,
+  });
+
+  // Global click handler to maintain focus on input fields
+  document.addEventListener('click', () => {
+    const activeInput = /** @type {HTMLInputElement|null} */ (
+      document.querySelector('input.cmd-input')
+    );
+    if (activeInput && document.activeElement !== activeInput) {
+      activeInput.focus();
+    }
+  });
+
+  // Re-focus input when the webview regains focus from VSCode
+  window.addEventListener('focus', () => {
+    const activeInput = /** @type {HTMLInputElement|null} */ (
+      document.querySelector('input.cmd-input')
+    );
+    if (activeInput) {
+      activeInput.focus();
+    }
+  });
+
+  // A key that goes up in another window is not seen here.
+  window.addEventListener('blur', () => {
+    keysDown.clear();
+    liveMouseButtons = 0;
+  });
+
+  window.addEventListener('dragover', (event) => {
+    if (!acceptFileDropEnabled) return;
+    event.preventDefault();
+  });
+
+  window.addEventListener('drop', async (event) => {
+    if (!acceptFileDropEnabled) return;
+    event.preventDefault();
+    const files = Array.from(event.dataTransfer?.files || []);
+    // The program can open what was dropped by its name.
+    for (const file of files) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let text = '';
+      for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      setVfsFile(file.name, text);
+    }
+    droppedFiles = files.map((file) => file.name || '');
+  });
+
+  // =========================================================================
+  // ADVANCED KEYBOARD HANDLER
+  // =========================================================================
+
+  const keysDown = new Set(); // codes of _KEYDOWN
+  const keyHitBuffer = [];
+  /** Keys for INKEY$: what it returns, the scan code, and the flags of KEY n. */
+  const keyQueue = [];
+  /** Counts the keys, for SLEEP. */
+  let keyPresses = 0;
+  const MAX_KEY_BUFFER_SIZE = 256; // Limit buffer size to prevent memory bloat
+
+  // [scan code, second byte of INKEY$ with nothing, Shift, Ctrl, Alt]
+  const EXTENDED_KEYS = {
+    Home: [71, 71, 71, 119, 151], ArrowUp: [72, 72, 72, 141, 152], PageUp: [73, 73, 73, 132, 153],
+    ArrowLeft: [75, 75, 75, 115, 155], ArrowRight: [77, 77, 77, 116, 157], End: [79, 79, 79, 117, 159],
+    ArrowDown: [80, 80, 80, 145, 160], PageDown: [81, 81, 81, 118, 161], Insert: [82, 82, 82, 146, 162],
+    Delete: [83, 83, 83, 147, 163],
+    ...Object.fromEntries(
+      Array.from({ length: 10 }, (_, i) => [`F${i + 1}`, [59 + i, 59 + i, 84 + i, 94 + i, 104 + i]]),
+    ),
+    F11: [133, 133, 135, 137, 139],
+    F12: [134, 134, 136, 138, 140],
+  };
+  const PLAIN_KEYS = { Enter: '\r', Escape: '\x1b', Backspace: '\b', Tab: '\t' };
+  const HOLD_KEYS = {
+    ShiftRight: 100303, ShiftLeft: 100304, ControlRight: 100305, ControlLeft: 100306, AltRight: 100307, AltLeft: 100308,
+    MetaRight: 100309, MetaLeft: 100310, NumLock: 100300, CapsLock: 100301, ScrollLock: 100302, Pause: 100019,
+  };
+  const SCAN_ROWS = [
+    [1, 'Escape Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 Digit0 Minus Equal Backspace'],
+    [15, 'Tab KeyQ KeyW KeyE KeyR KeyT KeyY KeyU KeyI KeyO KeyP BracketLeft BracketRight Enter ControlLeft'],
+    [30, 'KeyA KeyS KeyD KeyF KeyG KeyH KeyJ KeyK KeyL Semicolon Quote Backquote ShiftLeft Backslash'],
+    [44, 'KeyZ KeyX KeyC KeyV KeyB KeyN KeyM Comma Period Slash ShiftRight NumpadMultiply AltLeft Space CapsLock'],
+  ];
+  const SCAN_CODES = Object.fromEntries(
+    SCAN_ROWS.flatMap(([first, names]) => String(names).split(' ').map((name, i) => [name, Number(first) + i])),
+  );
+  const lockStates = { CapsLock: false, NumLock: false, ScrollLock: false };
+
+  const scanCodeOf = (event) => EXTENDED_KEYS[event.key]?.[0] ?? SCAN_CODES[event.code] ?? 0;
+
+  /** What INKEY$ returns for a key; empty for Shift and its like. */
+  function inkeyText(event) {
+    const extended = EXTENDED_KEYS[event.key];
+    if (extended) {
+      const column = event.altKey ? 4 : event.ctrlKey ? 3 : event.shiftKey ? 2 : 1;
+      return '\0' + String.fromCharCode(extended[column]);
+    }
+    if (event.key === 'Tab' && event.shiftKey) return '\0\x0f';
+    if (event.key === 'Backspace' && event.ctrlKey) return '\x7f';
+    if (PLAIN_KEYS[event.key]) return PLAIN_KEYS[event.key];
+    if (event.key.length !== 1) return '';
+    const isAltGr = event.ctrlKey && event.altKey;
+    if (event.altKey && !isAltGr) {
+      const digit = /^Digit(\d)$/.exec(event.code);
+      const scan = digit ? 119 + (Number(digit[1]) || 10) : SCAN_CODES[event.code];
+      return scan ? '\0' + String.fromCharCode(scan) : '';
+    }
+    if (event.ctrlKey && !isAltGr) {
+      return /^[a-z]$/i.test(event.key) ? String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64) : '';
+    }
+    return usesLatinText ? event.key : _convertTo437(event.key);
+  }
+
+  /** The code of _KEYHIT and _KEYDOWN. */
+  function keyCodeOf(event) {
+    if (HOLD_KEYS[event.code]) return HOLD_KEYS[event.code];
+    if (EXTENDED_KEYS[event.key]) return EXTENDED_KEYS[event.key][0] * 256;
+    if (PLAIN_KEYS[event.key]) return PLAIN_KEYS[event.key].charCodeAt(0);
+    return event.key.length === 1 ? _convertTo437(event.key).charCodeAt(0) : 0;
+  }
+
+  const isTyping = (event) => event.target?.classList?.contains('cmd-input') || event.target?.closest?.('.qb-dialog');
+
+  // Before the field of INPUT: its Enter must not end the SLEEP after it.
+  // INP(&H60): the scan codes of the keys, 128 more when one goes up.
+  const scanEvents = [129];
+  function addScanEvent(event, isUp) {
+    const scan = scanCodeOf(event);
+    const value = isUp ? scan + 128 : scan;
+    if (scan === 0 || scan > 127 || scanEvents[scanEvents.length - 1] === value) return;
+    if (scanEvents.length === 256) scanEvents.shift();
+    scanEvents.push(value);
+  }
+
+  document.addEventListener('keydown', () => keyPresses++, true);
+  document.addEventListener('keydown', (event) => {
+    for (const name of Object.keys(lockStates)) lockStates[name] = Boolean(event.getModifierState?.(name));
+    // INPUT and the dialogs take their keys themselves.
+    if (isTyping(event)) return;
+    addScanEvent(event, false);
+    const code = keyCodeOf(event);
+    if (code) {
+      keysDown.add(code);
+      if (keyHitBuffer.length < MAX_KEY_BUFFER_SIZE) keyHitBuffer.push(code);
+    }
+    const text = inkeyText(event);
+    if (keyQueue.length < MAX_KEY_BUFFER_SIZE) {
+      const flags = (event.shiftKey ? 3 : 0) | (event.ctrlKey ? 4 : 0) | (event.altKey ? 8 : 0);
+      keyQueue.push({ text, scan: scanCodeOf(event), flags });
+    }
+
+    // Prevent default for arrow keys and other game keys to avoid scrolling
+    if (EXTENDED_KEYS[event.key]?.[0] > 70 || [' ', 'Tab', 'Backspace'].includes(event.key)) {
+      event.preventDefault();
+    }
+  });
+
+  document.addEventListener('keyup', (event) => {
+    if (!isTyping(event)) addScanEvent(event, true);
+    const code = keyCodeOf(event);
+    if (!code) return;
+    // Shift may have changed while the letter was down.
+    const char = String.fromCharCode(code);
+    for (const same of code < 256 ? [char.toLowerCase(), char.toUpperCase()] : []) keysDown.delete(same.charCodeAt(0));
+    keysDown.delete(code);
+    if (!isTyping(event) && keyHitBuffer.length < MAX_KEY_BUFFER_SIZE) keyHitBuffer.push(-code);
+  });
+
+  function inkey() {
+    while (keyQueue.length > 0) {
+      const { text } = keyQueue.shift();
+      if (text) return text;
+    }
+    return '';
+  }
+
+  /** ON KEY: takes a key out of the queue, by its text or by its scan code. */
+  function takeKey(text, flags) {
+    const index = keyQueue.findIndex((key) => {
+      if (flags === undefined) return key.text === text;
+      const isShifted = (value) => (value & 3) !== 0;
+      return (
+        key.scan === text.charCodeAt(0) &&
+        isShifted(key.flags) === isShifted(flags) &&
+        (key.flags & 12) === (flags & 12)
+      );
+    });
+    if (index < 0) return false;
+    keyQueue.splice(index, 1);
+    return true;
+  }
+
+  const _keyDown = (code) => (keysDown.has(Math.trunc(Number(code))) ? -1 : 0);
+  const _keyHit = () => keyHitBuffer.shift() || 0;
+
+  function _keyClear(buffer) {
+    // 1: INKEY$ and INPUT, 2: _KEYHIT
+    if (Number(buffer) !== 2) keyQueue.length = 0;
+    if (Number(buffer) !== 1) keyHitBuffer.length = 0;
+  }
+
+  // =========================================================================
+  // GAMEPADS
+  // =========================================================================
+
+  const pressedSince = new Set();
+  const gamepad = (index) => navigator.getGamepads?.()[index] || null;
+
+  /** STICK: 1 to 254, 127 in the middle. */
+  function _stick(index) {
+    const number = Math.trunc(Number(index) || 0);
+    const value = gamepad(number >> 1)?.axes[number & 1] || 0;
+    return Math.max(1, Math.min(254, Math.round(127 + value * 127)));
+  }
+
+  /** STRIG: odd is held now, even was pressed since the last call. */
+  function _strig(index) {
+    const number = Math.trunc(Number(index) || 0);
+    const button = gamepad((number >> 1) & 1)?.buttons[number >> 2];
+    const key = number | 1;
+    if (number & 1) return button?.pressed ? -1 : 0;
+    const wasPressed = pressedSince.has(key);
+    if (button?.pressed) pressedSince.add(key);
+    else pressedSince.delete(key);
+    return button?.pressed && !wasPressed ? -1 : 0;
+  }
+
+  // _DEVICES: the keyboard, the mouse, and the gamepads.
+  let deviceState = null;
+  /** @returns {{ name: string, buttons: number, axes: number, wheels: number, pad?: Gamepad }[]} */
+  const deviceList = () => [
+    { name: '[KEYBOARD][BUTTON]', buttons: 512, axes: 0, wheels: 0 },
+    { name: '[MOUSE][BUTTON][AXIS][WHEEL]', buttons: 3, axes: 2, wheels: 3 },
+    ...[...(navigator.getGamepads?.() || [])].filter(Boolean).map((pad) => ({
+      name: `[CONTROLLER][[NAME][${pad.id}]][BUTTON][AXIS]`, buttons: pad.buttons.length, axes: pad.axes.length, wheels: 0, pad,
+    })),
+  ];
+  const deviceOf = (number) => {
+    const device = deviceList()[Math.trunc(Number(number)) - 1];
+    if (!device) throw runtimeFailure(5);
+    return device;
+  };
+  const deviceButtons = (device, number) => {
+    if (device.pad) return device.pad.buttons.map((button) => button.pressed);
+    if (number === 2) return [1, 4, 2].map((mask) => (liveMouseButtons & mask) !== 0);
+    return Array.from({ length: 512 }, (_, i) => keysDown.has(i));
+  };
+
+  /** _DEVICEINPUT: the number of a device whose buttons or axes changed. */
+  function _deviceInput(wanted) {
+    const devices = deviceList();
+    const now = devices.map((device, i) => ({
+      buttons: deviceButtons(device, i + 1),
+      axes: device.pad ? [...device.pad.axes] : i === 1 ? mouseAxes() : [],
+    }));
+    deviceState ||= { current: now, before: now };
+    const isChanged = (state, i) => JSON.stringify(state) !== JSON.stringify(deviceState.current[i]);
+    const index = wanted === undefined ? now.findIndex(isChanged) : Math.trunc(Number(wanted)) - 1;
+    if (index < 0 || !now[index] || !isChanged(now[index], index)) return 0;
+    const current = [...deviceState.current];
+    const before = [...deviceState.current];
+    current[index] = now[index];
+    deviceState = { current, before, device: index };
+    return wanted === undefined ? index + 1 : -1;
+  }
+  const mouseAxes = () => {
+    const last = mouseMessages[mouseMessages.length - 1] || mouse;
+    const { width, height } = qbScreen.shown;
+    return [(last.x / width) * 2 - 1, (last.y / height) * 2 - 1];
+  };
+  const activeDevice = () => deviceState?.device ?? 0;
+  const deviceFunctions = {
+    devices: () => deviceList().length,
+    device: (number) => deviceOf(number ?? activeDevice() + 1).name,
+    deviceinput: _deviceInput,
+    lastbutton: (number) => deviceOf(number ?? activeDevice() + 1).buttons,
+    lastaxis: (number) => deviceOf(number ?? activeDevice() + 1).axes,
+    lastwheel: (number) => deviceOf(number ?? activeDevice() + 1).wheels,
+    // The parser passes (device, number) or only the number.
+    button: (device, number = device) => (deviceState?.current[activeDevice()].buttons[number - 1] ? -1 : 0),
+    buttonchange(device, number = device) {
+      if (!deviceState) return 0;
+      const read = (state) => Number(Boolean(state[activeDevice()].buttons[number - 1]));
+      return read(deviceState.before) - read(deviceState.current);
+    },
+    axis: (device, number = device) => deviceState?.current[activeDevice()].axes[number - 1] || 0,
+  };
+
+  // =========================================================================
+  // PICTURES
+  // =========================================================================
+
+  async function _loadImage(name, mode) {
+    const url = await _assetUrl(name, 'image/png');
+    if (!url) return -1;
+    return new Promise((resolve) => {
+      const image = new Image();
+      image.crossOrigin = 'anonymous';
+      image.onload = () => {
+        const { width, height } = image;
+        const context = document.createElement('canvas').getContext('2d');
+        context.canvas.width = width;
+        context.canvas.height = height;
+        context.drawImage(image, 0, 0);
+        resolve(qbScreen.addImage(width, height, context.getImageData(0, 0, width, height).data, mode));
+      };
+      image.onerror = () => resolve(-1);
+      image.src = url;
+    });
+  }
+
+  /** An image of the program on a canvas of its own. */
+  function toCanvas(handle) {
+    const { width, height, bytes } = qbScreen.toBytes(handle);
+    const context = document.createElement('canvas').getContext('2d');
+    context.canvas.width = width;
+    context.canvas.height = height;
+    context.putImageData(new window.ImageData(bytes, width, height), 0, 0);
+    return context.canvas;
+  }
+
+  function _saveImage(name, handle) {
+    const type = /\.jpe?g$/i.test(name) ? 'image/jpeg' : 'image/png';
+    const file = /\.\w+$/.test(name) ? String(name) : `${name}.png`;
+    setVfsFile(file, atob(toCanvas(handle).toDataURL(type).split(',')[1]));
+  }
+
+  function _setClipboardImage(handle) {
+    toCanvas(handle).toBlob((blob) => {
+      navigator.clipboard?.write?.([new window.ClipboardItem({ 'image/png': blob })]).catch(() => {});
+    });
+  }
+
+  /** _SCREENIMAGE: a webview cannot see the desktop, so this is the CRT itself. */
+  function _screenImage() {
+    const { width, height, bytes } = qbScreen.toBytes(0);
+    return qbScreen.addImage(width, height, bytes);
+  }
+
+  function _applyIconFromHandle(handle) {
+    const link = _ensureRuntimeFavicon();
+    link.href = toCanvas(handle).toDataURL('image/png');
+    return true;
+  }
+
+  // =========================================================================
+  // ADVANCED SOUND HANDLING
+  // =========================================================================
+
+  const sounds = new Map();
+  const MAX_SOUNDS = 32; // Limit number of loaded sounds
+  let nextSoundId = 1;
+  // Helper to enforce sound limit
+  function _enforceSoundLimit() {
+    if (sounds.size >= MAX_SOUNDS) {
+      // Remove oldest sound (first entry)
+      const oldestId = sounds.keys().next().value;
+      const oldAudio = sounds.get(oldestId);
+      if (oldAudio) {
+        try {
+          oldAudio.pause();
+          oldAudio.removeAttribute('src');
+          oldAudio.load();
+        } catch (_e) {
+          /* ignore */
+        }
+      }
+      sounds.delete(oldestId);
+      console.warn('[QBasic Runtime] Sound limit reached, oldest sound removed');
+    }
+  }
+
+  function _getSoundHandle(sid) {
+    return sounds.get(Number(sid));
+  }
+
+  function _normalizeSoundVolume(volume) {
+    const numeric = Number(volume);
+    if (!Number.isFinite(numeric)) return 1;
+    if (numeric > 1) return Math.max(0, Math.min(1, numeric / 100));
+    return Math.max(0, Math.min(1, numeric));
+  }
+
+  function _safePlayAudio(audio) {
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {});
+    }
+  }
+
+  async function _sndOpen(filename) {
+    const url = await _assetUrl(filename, 'audio/mpeg');
+    if (!url) return 0;
+    return new Promise((resolve) => {
+      _enforceSoundLimit(); // Ensure we don't exceed limit
+
+      const audio = new Audio();
+      audio.preload = 'auto';
+      audio.volume = 1;
+
+      // Use one-time event handlers
+      const onReady = () => {
+        audio.removeEventListener('canplaythrough', onReady);
+        audio.removeEventListener('error', onError);
+        const id = nextSoundId++;
+        sounds.set(id, audio);
+        resolve(id);
+      };
+
+      const onError = () => {
+        audio.removeEventListener('canplaythrough', onReady);
+        audio.removeEventListener('error', onError);
+        resolve(0);
+      };
+
+      audio.addEventListener('canplaythrough', onReady, { once: true });
+      audio.addEventListener('error', onError, { once: true });
+      audio.src = url;
+    });
+  }
+
+  function _sndPlay(sid) {
+    const audio = _getSoundHandle(sid);
+    if (audio) {
+      prepareSamples(audio);
+      audio.currentTime = 0;
+      audio.loop = false;
+      _safePlayAudio(audio);
+    }
+  }
+
+  function _sndLoop(sid) {
+    const audio = _getSoundHandle(sid);
+    if (audio) {
+      prepareSamples(audio);
+      audio.currentTime = 0;
+      audio.loop = true;
+      _safePlayAudio(audio);
+    }
+  }
+
+  async function _sndPlayFile(filename, volume) {
+    const soundId = await _sndOpen(filename);
+    if (!soundId) return 0;
+    _sndVol(soundId, volume);
+    _sndPlay(soundId);
+    return soundId;
+  }
+
+  function _sndStop(sid) {
+    const audio = _getSoundHandle(sid);
+    if (!audio) return;
+    audio.pause();
+    try {
+      audio.currentTime = 0;
+    } catch (_e) {
+      /* ignore */
+    }
+  }
+
+  function _sndVol(sid, volume) {
+    const audio = _getSoundHandle(sid);
+    if (!audio) return 0;
+    audio.volume = _normalizeSoundVolume(volume);
+    return audio.volume;
+  }
+
+  function _sndPause(sid) {
+    const audio = _getSoundHandle(sid);
+    if (!audio) return;
+    audio.pause();
+  }
+
+  function _sndSetPos(sid, position) {
+    const audio = _getSoundHandle(sid);
+    if (!audio) return 0;
+    const seconds = Math.max(0, Number(position) || 0);
+    try {
+      audio.currentTime = seconds;
+    } catch (_e) {
+      /* ignore */
+    }
+    return Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  }
+
+  function _sndGetPos(sid) {
+    const audio = _getSoundHandle(sid);
+    if (!audio) return 0;
+    return Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  }
+
+  function _sndLen(sid) {
+    const audio = _getSoundHandle(sid);
+    if (!audio) return 0;
+    return Number.isFinite(audio.duration) ? audio.duration : 0;
+  }
+
+  function _sndPlaying(sid) {
+    const audio = _getSoundHandle(sid);
+    if (!audio) return 0;
+    return !audio.paused && !audio.ended ? -1 : 0;
+  }
+
+  function _sndClose(sid) {
+    const audio = _getSoundHandle(sid);
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+      sounds.delete(sid);
+    }
+  }
+
+  // Sound that the program computes: _SNDRAW, _SNDNEW and _MEMSOUND.
+  const RAW_CHUNK_FRAMES = 1024;
+  const rawSound = { left: [], right: [], playUntil: 0, handle: 0, timer: null };
+
+  const _sndRate = () => soundSystem._ensureContext().sampleRate;
+
+  function _sndOpenRaw() {
+    rawSound.handle = nextSoundId++;
+    return rawSound.handle;
+  }
+
+  function _sndRaw(left, right) {
+    const limit = (value) => Math.max(-1, Math.min(1, Number(value) || 0));
+    rawSound.left.push(limit(left));
+    rawSound.right.push(limit(right ?? left));
+    if (rawSound.left.length >= RAW_CHUNK_FRAMES) flushRawSound();
+    else rawSound.timer ||= setTimeout(flushRawSound, 20);
+  }
+
+  /** _SNDRAWBATCH: a whole array of samples, at any rate. */
+  function _sndRawBatch(samples, channels = 1, rate = _sndRate()) {
+    const values = Array.from(samples).filter((value) => value !== undefined);
+    const parts = Number(channels) === 2 ? 2 : 1;
+    const step = Number(rate) / _sndRate();
+    for (let at = 0; step > 0 && Math.trunc(at) * parts < values.length; at += step) {
+      const frame = Math.trunc(at) * parts;
+      _sndRaw(values[frame], values[frame + parts - 1]);
+    }
+  }
+
+  /** _WAVE: how the notes of PLAY and SOUND sound. */
+  function _wave(_channel, type) {
+    /** @type {OscillatorType[]} */
+    const shapes = ['square', 'sawtooth', 'triangle', 'sine'];
+    soundSystem.type = shapes[Math.trunc(Number(type)) - 1] || 'square';
+  }
+
+  /** Plays what was queued, right after what plays now. */
+  function flushRawSound() {
+    clearTimeout(rawSound.timer);
+    rawSound.timer = null;
+    const frames = rawSound.left.length;
+    if (frames === 0) return;
+    const audio = soundSystem._ensureContext();
+    const buffer = audio.createBuffer(2, frames, audio.sampleRate);
+    buffer.getChannelData(0).set(rawSound.left);
+    buffer.getChannelData(1).set(rawSound.right);
+    rawSound.left.length = 0;
+    rawSound.right.length = 0;
+    const source = audio.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audio.destination);
+    const start = Math.max(audio.currentTime, rawSound.playUntil);
+    source.start(start);
+    rawSound.playUntil = start + buffer.duration;
+  }
+
+  function _sndRawLen() {
+    if (rawSound.left.length === 0 && rawSound.playUntil === 0) return 0;
+    const audio = soundSystem._ensureContext();
+    return rawSound.left.length / audio.sampleRate + Math.max(0, rawSound.playUntil - audio.currentTime);
+  }
+
+  function _sndRawDone() {
+    flushRawSound();
+    return -1;
+  }
+
+  function addSound(audio) {
+    _enforceSoundLimit();
+    const id = nextSoundId++;
+    sounds.set(id, audio);
+    return id;
+  }
+
+  /** _SNDNEW(frames, channels, bits): a sound whose samples the program writes. */
+  function _sndNew(frames, channels = 1, bits = 16) {
+    const count = Math.trunc(Number(frames));
+    const parts = Math.trunc(Number(channels));
+    const size = Math.trunc(Number(bits)) / 8;
+    if (!(count > 0) || ![1, 2].includes(parts) || ![1, 2, 4].includes(size)) throw runtimeFailure(5);
+    const audio = new Audio();
+    audio.qbSamples = { bytes: new Uint8Array(count * parts * size), channels: parts, size, rate: _sndRate(), isStale: true };
+    return addSound(audio);
+  }
+
+  function _memSound(sid) {
+    const samples = _getSoundHandle(sid)?.qbSamples;
+    const view = samples?.bytes || new Uint8Array(0);
+    const block = _createMemBlock(view, { byteLength: view.length, type: '_MEMSOUND' });
+    const frame = samples ? samples.size * samples.channels : 0;
+    return Object.assign(block, {
+      SIZE: view.length, ELEMENTSIZE: frame, OFFSET: 0, TYPE: samples?.size === 4 ? 260 : (samples?.size || 0) + 128,
+      store: () => samples && (samples.isStale = true),
+    });
+  }
+
+  /** Turns written samples into a WAV file that the browser can play. */
+  function prepareSamples(audio) {
+    const samples = audio.qbSamples;
+    if (!samples?.isStale) return;
+    samples.isStale = false;
+    const { bytes, channels, size, rate } = samples;
+    const head = new DataView(new ArrayBuffer(44));
+    const word = (offset, text) => [...text].forEach((char, i) => head.setUint8(offset + i, char.charCodeAt(0)));
+    word(0, 'RIFF');
+    head.setUint32(4, 36 + bytes.length, true);
+    word(8, 'WAVEfmt ');
+    head.setUint32(16, 16, true);
+    head.setUint16(20, size === 4 ? 3 : 1, true);
+    head.setUint16(22, channels, true);
+    head.setUint32(24, rate, true);
+    head.setUint32(28, rate * channels * size, true);
+    head.setUint16(32, channels * size, true);
+    head.setUint16(34, size * 8, true);
+    word(36, 'data');
+    head.setUint32(40, bytes.length, true);
+    if (audio.src) URL.revokeObjectURL(audio.src);
+    audio.src = URL.createObjectURL(new Blob([head, bytes], { type: 'audio/wav' }));
+  }
+
+  function _sndCopy(sid) {
+    const audio = _getSoundHandle(sid);
+    if (!audio) return 0;
+    prepareSamples(audio);
+    const copy = new Audio(audio.src);
+    copy.volume = audio.volume;
+    return addSound(copy);
+  }
+
+  function _sndPlayCopy(sid, volume, x, y, z) {
+    const copy = _sndCopy(sid);
+    if (!copy) return;
+    if (volume !== undefined) _sndVol(copy, volume);
+    if (x !== undefined) _sndBal(copy, x, y, z);
+    _getSoundHandle(copy).addEventListener('ended', () => sounds.delete(copy), { once: true });
+    _sndPlay(copy);
+  }
+
+  function _sndPaused(sid) {
+    const audio = _getSoundHandle(sid);
+    return audio?.paused && !audio.ended && audio.currentTime > 0 ? -1 : 0;
+  }
+
+  /** _SNDLIMIT: the sound stops after so many seconds. */
+  function _sndLimit(sid, seconds) {
+    const audio = _getSoundHandle(sid);
+    if (!audio) return;
+    const limit = Number(seconds) || 0;
+    if (audio.qbLimit) audio.removeEventListener('timeupdate', audio.qbLimit);
+    audio.qbLimit = limit > 0 ? () => audio.currentTime >= limit && _sndStop(sid) : null;
+    if (audio.qbLimit) audio.addEventListener('timeupdate', audio.qbLimit);
+  }
+
+  /** _SNDBAL: x is left and right, y and z are the distance. */
+  function _sndBal(sid, x, y, z) {
+    const audio = _getSoundHandle(sid);
+    if (!audio) return 0;
+    const pan = Math.max(-1, Math.min(1, Number(x) || 0));
+    const context = soundSystem._ensureContext();
+    if (!audio.qbPanner) {
+      audio.qbPanner = context.createStereoPanner();
+      audio.qbGain = context.createGain();
+      context.createMediaElementSource(audio).connect(audio.qbPanner).connect(audio.qbGain).connect(context.destination);
+    }
+    audio.qbPanner.pan.value = pan;
+    const distance = Math.hypot(Number(x) || 0, Number(y) || 0, Number(z) || 0);
+    audio.qbGain.gain.value = distance > 1 ? 1 / distance : 1;
+    return pan;
+  }
+
+  // The console is another window in QB64; here the CRT is both.
+  function _console() {}
+
+  function _consoletitle(title) {
+    const normalized = normalizeCrtText(title);
+    document.title = normalized || 'QBasic Nexus CRT';
+  }
+
+  function _consoleinput() {
+    return inkey();
+  }
+
+  function _acceptFileDrop(enabled) {
+    acceptFileDropEnabled = Boolean(enabled);
+    if (monitor) {
+      monitor.dataset.acceptFileDrop = acceptFileDropEnabled ? 'true' : 'false';
+    }
+  }
+
+  function _totalDroppedFiles() {
+    return droppedFiles.length;
+  }
+
+  function _droppedFile(index) {
+    const idx = Math.max(0, Math.floor(Number(index) || 1) - 1);
+    return droppedFiles[idx] || '';
+  }
+
+  function _finishDrop() {
+    droppedFiles = [];
+    return '';
+  }
+
+  function _screenHide() {
+    if (monitor) {
+      monitor.style.visibility = 'hidden';
+    }
+  }
+
+  function _screenShow() {
+    if (monitor) {
+      monitor.style.visibility = 'visible';
+    }
+  }
+
+  function _screenExists() {
+    return monitor ? -1 : 0;
+  }
+
+  function _resize(mode) {
+    resizeMode = String(mode ?? 'ON').toUpperCase();
+    if (monitor) {
+      monitor.dataset.resizeMode = resizeMode;
+    }
+  }
+
+  function _resizeWidth() {
+    return Math.max(
+      1,
+      Math.round(
+        canvas?.clientWidth ||
+          screen?.clientWidth ||
+          monitor?.clientWidth ||
+          window.innerWidth ||
+          640,
+      ),
+    );
+  }
+
+  function _resizeHeight() {
+    return Math.max(
+      1,
+      Math.round(
+        canvas?.clientHeight ||
+          screen?.clientHeight ||
+          monitor?.clientHeight ||
+          window.innerHeight ||
+          400,
+      ),
+    );
+  }
+
+  function _openhost(protocol) {
+    const id = nextNetworkHandle++;
+    networkHandles.set(id, {
+      mode: 'host',
+      protocol: String(protocol ?? ''),
+      connected: true,
+      address: `host:${String(protocol ?? '').toLowerCase()}`,
+    });
+    return id;
+  }
+
+  function _openclient(protocol, address) {
+    const id = nextNetworkHandle++;
+    networkHandles.set(id, {
+      mode: 'client',
+      protocol: String(protocol ?? ''),
+      connected: true,
+      address: String(address ?? ''),
+    });
+    return id;
+  }
+
+  function _openconnection(handle) {
+    const numericHandle = Number(handle);
+    return networkHandles.has(numericHandle) ? numericHandle : -1;
+  }
+
+  function _connected(handle) {
+    return networkHandles.get(Number(handle))?.connected ? -1 : 0;
+  }
+
+  function _connectionaddress(handle) {
+    return networkHandles.get(Number(handle))?.address || '';
+  }
+
+  // =========================================================================
+  // WINDOW, KEY LABELS, DIALOGS AND THE PRINTER
+  // =========================================================================
+
+  /** The handle that _DEST _CONSOLE uses; the CRT is the console here. */
+  const CONSOLE_HANDLE = -10;
+  const windowState = { fullscreen: 0, isSmooth: false, mayBeFullscreen: true, canBlink: true };
+
+  const isOn = (value) => !['OFF', '_OFF', '0', 'false'].includes(String(value));
+
+  /** _FULLSCREEN: 0 off, 1 stretched, 2 with square pixels. */
+  function _fullscreen(mode = 2, smooth = undefined) {
+    windowState.fullscreen = Math.trunc(Number(mode)) || 0;
+    if (canvas) {
+      canvas.style.objectFit = windowState.fullscreen === 1 ? 'fill' : 'contain';
+      canvas.style.imageRendering = smooth ? 'auto' : 'pixelated';
+    }
+    windowState.isSmooth = Boolean(smooth);
+    try {
+      if (windowState.fullscreen === 0) document.exitFullscreen?.()?.catch?.(() => {});
+      else if (windowState.mayBeFullscreen) document.documentElement.requestFullscreen?.()?.catch?.(() => {});
+    } catch (_e) {
+      console.warn('[Fullscreen] Not supported:', _e);
+    }
+  }
+
+  /** KEY ON: the texts of F1 to F10 in the last row. */
+  function _showKeys(texts) {
+    const page = qbScreen.mainPage;
+    if (!page.isText) return;
+    const { row, column } = qbScreen.cursor();
+    const { top, bottom } = page;
+    const labels = (texts || []).slice(0, 10).map(([id, text]) => `${id}${String(text).slice(0, 6).padEnd(6)}`);
+    page.bottom = page.height;
+    statements.locate(page.height, 1);
+    statements.print(labels.join(' ').slice(0, page.width - 1).padEnd(page.width - 1), false);
+    Object.assign(page, { top, bottom });
+    statements.locate(row, column);
+    useCells();
+  }
+
+  function _lprint(line) {
+    emitOutputChunk(`[LPRINT] ${toDisplayText(line)}${CRT_NEWLINE}`, { newline: true });
+  }
+
+  function makeElement(name, className, text = '') {
+    const element = document.createElement(name);
+    element.className = className;
+    element.textContent = text;
+    return element;
+  }
+
+  /** A message box or a prompt over the screen; resolves to the button or the text. */
+  function _dialog({ kind, title, message, buttons = ['OK', 'Cancel'], value }) {
+    return new Promise((resolve) => {
+      const box = makeElement('div', 'qb-dialog');
+      box.setAttribute('role', 'dialog');
+      box.appendChild(makeElement('div', 'qb-dialog-title', toDisplayText(String(title ?? ''))));
+      box.appendChild(makeElement('div', 'qb-dialog-text', toDisplayText(String(message ?? ''))));
+      const field = kind === 'input' ? /** @type {HTMLInputElement} */ (makeElement('input', 'qb-dialog-input')) : null;
+      if (field) {
+        field.value = value;
+        box.appendChild(field);
+      }
+      const finish = (answer) => {
+        box.remove();
+        resolve(field ? (answer === 'OK' ? field.value : '') : answer);
+      };
+      const row = makeElement('div', 'qb-dialog-buttons');
+      for (const name of buttons) {
+        const button = makeElement('button', 'qb-dialog-button', name);
+        button.addEventListener('click', () => finish(name));
+        row.appendChild(button);
+        if (!field && name === value) setTimeout(() => button.focus());
+      }
+      box.appendChild(row);
+      box.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') finish(buttons.includes('Cancel') ? 'Cancel' : buttons[buttons.length - 1]);
+        else if (event.key === 'Enter' && field) finish('OK');
+      });
+      monitor.appendChild(box);
+      field?.focus();
+    });
+  }
+
+  function _notify(title, message) {
+    const note = makeElement('div', 'qb-note', [title, message].filter(Boolean).map((text) => toDisplayText(String(text))).join('\n'));
+    monitor.appendChild(note);
+    setTimeout(() => note.remove(), 5000);
+  }
+
+  // What a webview has no way to do is accepted without an effect.
+  const noEffect = () => {};
+  const windowFunctions = {
+    getFullscreen: () => windowState.fullscreen,
+    getSmooth: () => (windowState.isSmooth ? -1 : 0),
+    allowfullscreen: (mode) => void (windowState.mayBeFullscreen = isOn(mode)),
+    blink: (mode) => void (windowState.canBlink = isOn(mode)),
+    getBlink: () => (windowState.canBlink ? -1 : 0),
+    screenx: () => window.screenX || 0,
+    screeny: () => window.screenY || 0,
+    windowhandle: () => 1,
+    windowhasfocus: () => (document.hasFocus?.() ? -1 : 0),
+    isScreenIcon: () => (document.hidden ? -1 : 0),
+    isScreenHidden: () => (monitor?.style.visibility === 'hidden' ? -1 : 0),
+    exitRequest: () => 0,
+    getConsole: () => CONSOLE_HANDLE,
+    desktoprefreshrate: () => 60,
+    scaledwidth: () => Math.round(canvas?.clientWidth || _resizeWidth()),
+    scaledheight: () => Math.round(canvas?.clientHeight || _resizeHeight()),
+    getCapslock: () => (lockStates.CapsLock ? -1 : 0),
+    getNumlock: () => (lockStates.NumLock ? -1 : 0),
+    getScrolllock: () => (lockStates.ScrollLock ? -1 : 0),
+    statuscode: () => 0,
+    printimage: noEffect,
+    screenprintText: noEffect,
+    screenclick: noEffect,
+    fps: noEffect,
+    displayorder: noEffect,
+    glrender: noEffect,
+    midisoundbank: noEffect,
+    setCapslock: noEffect,
+    setNumlock: noEffect,
+    setScrolllock: noEffect,
+    consolefont: noEffect,
+    consolecursor: noEffect,
+    windowsizelimit: noEffect,
+  };
+
+  // =========================================================================
+  // RGB COLOR FUNCTIONS
+  // =========================================================================
+
+  function _rgb32(r, g, b, a) {
+    if (a === undefined) a = 255;
+    return (
+      (((a & 0xff) << 24) | ((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff)) >>> 0
+    );
+  }
+
+  function _rgba32(r, g, b, a) {
+    return _rgb32(r, g, b, a);
+  }
+
+  function _red32(rgb) {
+    return (rgb >> 16) & 0xff;
+  }
+
+  function _green32(rgb) {
+    return (rgb >> 8) & 0xff;
+  }
+
+  function _blue32(rgb) {
+    return rgb & 0xff;
+  }
+
+  function _alpha32(rgb) {
+    return (rgb >> 24) & 0xff;
+  }
+
+  // =========================================================================
+  // PERFORMANCE CONTROLS
+  // =========================================================================
+
+  let _limitFps = 0;
+  let lastFrameTime = 0;
+
+  async function _limit(fps) {
+    if (fps <= 0) return;
+
+    const frameTime = 1000 / fps;
+    const now = performance.now();
+    const elapsed = now - lastFrameTime;
+
+    if (elapsed < frameTime) {
+      await sleep(frameTime - elapsed);
+    }
+    lastFrameTime = performance.now();
+  }
+
+  // =========================================================================
+  // ADVANCED MATH FUNCTIONS
+  // =========================================================================
+
+  function _ceil(x) {
+    return Math.ceil(x);
+  }
+
+  function _round(x) {
+    return Math.round(x);
+  }
+
+  function _hypot(x, y) {
+    return Math.hypot(x, y);
+  }
+
+  // d2r and r2d are defined in QBJS Compatibility section below
+
+  // =========================================================================
   // EXPOSE RUNTIME API
   // =========================================================================
 
   window.runtime = {
     // Output
-    print,
-    cls,
-    locate,
-    color,
-    screen: screenMode,
-    width: setWidth,
     error: reportRuntimeError,
     setSourceLine,
     runId: () => runId,
 
-    // Graphics
-    pset: _pset,
-    preset: _preset,
-    point: _point,
-    line: _line,
-    circle: _circle,
-    get: _get,
-    put: _put,
-
-    // Advanced Image
+    // Everything that qbScreen.js draws, see there
+    ...statements,
+    print,
+    cls,
+    color,
+    locate,
+    screen: screenMode,
+    width: onCells(statements.width),
+    font: onCells(statements.font),
+    printstring: onCells(statements.printstring),
+    uprintstring: onCells(_uprintString),
+    palette: onCells(statements.palette),
+    paletteUsing: onCells(statements.paletteUsing),
+    setPaletteColor: onCells(statements.setPaletteColor),
+    pcopy: onCells(statements.pcopy),
+    viewPrint: _viewPrint,
+    dest: _dest,
+    latintext: setLatinText,
     loadimage: _loadImage,
-    newimage: _newImage,
-    copyimage: _copyImage,
-    freeimage: _freeImage,
-    putimage: _putImage,
-    printstring: _printString,
+    saveimage: _saveImage,
+    screenimage: _screenImage,
+    clipboardimage: _setClipboardImage,
+    getClipboardImage: () => -1,
+    uprintwidth: _uprintWidth,
+    ucharpos: _ucharPos,
+    ufontheight: () => statements.fontheight(),
+    ulinespacing: () => statements.fontheight(),
 
     // Mouse
     mouseinput: _mouseInput,
-    mousex: () => mouseX,
-    mousey: () => mouseY,
-    mousebutton: (b) => {
-      // If b is supplied, check specific button
-      if (b === 1) return mouseButtons & 1 ? -1 : 0;
-      if (b === 2) return mouseButtons & 2 ? -1 : 0;
-      if (b === 3) return mouseButtons & 4 ? -1 : 0;
-      return mouseButtons ? -1 : 0;
-    },
-    mousewheel: _mouseWheel,
+    mousex: () => mouse.x,
+    mousey: () => mouse.y,
+    mousebutton: (button) => (mouse.buttons & [0, 1, 2, 4][Math.trunc(Number(button) || 1)] ? -1 : 0),
+    // INT 33h: text cells count as 8 x 8, and narrow modes as 640 wide.
+    mousescale: () => (statements.screenInfo().isText ? [[8, 8], 0.5] : [[[1, 7, 13].includes(statements.screenInfo().mode) ? 2 : 1, 1], 0]),
+    mousewheel: () => takeMouse('wheel'),
+    mousemovementx: () => takeMouse('movementX'),
+    mousemovementy: () => takeMouse('movementY'),
+    mousecursor: _mouseCursor,
     mousehide: _mouseHide,
+    getMouseHidden: () => (isMouseHidden ? -1 : 0),
+    getMouseDisabled: () => 0,
     mouseshow: _mouseShow,
 
     // Advanced Keyboard
     keydown: _keyDown,
     keyhit: _keyHit,
     keyclear: _keyClear,
+    keyPresses: () => keyPresses,
+    takeKey,
+    takeStrig: (index) => _strig(index & ~1) !== 0,
+    stick: _stick,
+    strig: _strig,
+    ...deviceFunctions,
+    ...windowFunctions,
+    fullscreen: _fullscreen,
+    showkeys: _showKeys,
+    dialog: _dialog,
+    notify: _notify,
+    lprint: _lprint,
+    getAcceptFileDrop: () => (acceptFileDropEnabled ? -1 : 0),
+    readWholeFile: getVfsFile,
+    writeWholeFile: setVfsFile,
 
     // VFS
-    open: vfsOpen,
-    close: vfsClose,
-    printFile: vfsPrint,
-    writeFile: vfsWrite,
-    inputFile: vfsInputLine,
-    inputFileLine: vfsInputLine,
-    inputFileToken: vfsInputToken,
-    inputFileChars: vfsInputChars,
-    freefile: vfsFreeFile,
-    eof: vfsEof,
-    lof: vfsLof,
-    loc: vfsLoc,
-    field: vfsField,
-    putFileValue: vfsPutValue,
-    getFileValue: vfsGetValue,
-    getFileFields: vfsGetFields,
+    fileStore,
 
     // Input
     input,
@@ -3933,8 +3869,17 @@
     sndclose: _sndClose,
     sndopenraw: _sndOpenRaw,
     sndraw: _sndRaw,
+    sndrawbatch: _sndRawBatch,
+    wave: _wave,
     sndrawlen: _sndRawLen,
     sndrate: _sndRate,
+    sndnew: _sndNew,
+    memsound: _memSound,
+    sndcopy: _sndCopy,
+    sndplaycopy: _sndPlayCopy,
+    sndlimit: _sndLimit,
+    sndpaused: _sndPaused,
+    playCount: () => soundSystem.queued,
     sndrawdone: _sndRawDone,
 
     // RGB Color
@@ -3947,7 +3892,6 @@
 
     // Performance
     limit: _limit,
-    display: _display,
 
     // Advanced Math (existing)
     ceil: _ceil,
@@ -4016,38 +3960,7 @@
     connected: _connected,
     connectionaddress: _connectionaddress,
 
-    // Graphics - PAINT
-    paint: _paint,
-
-    // NEW: DRAW command
-    draw: _draw,
-
-    // NEW: VIEW and WINDOW
-    view: _view,
-    viewPrint: _viewPrint,
-    window: _window,
-
-    // NEW: Palette
-    palette: _palette,
-    paletteUsing: _paletteUsing,
-    pcopy: _pcopy,
-
     // NEW: File system
-    rename: _rename,
-    kill: _kill,
-    mkdir: _mkdir,
-    rmdir: _rmdir,
-    chdir: _chdir,
-    files: _files,
-    seek: _seek,
-    lock: _lock,
-    unlock: _unlock,
-    resetFiles: _resetFiles,
-    fileexists: _fileExists,
-    direxists: _dirExists,
-    'dir$': _dir$,
-    'cwd$': _cwd$,
-    'startdir$': _startdir$,
     'command$': _command$,
     'environ$': _environ$,
 
@@ -4057,43 +3970,38 @@
     inp: _inp,
     out: _out,
     wait: _wait,
+    readPort: (port) => {
+      if (port !== 0x60) return statements.readPort(port);
+      return scanEvents.length > 1 ? scanEvents.shift() : scanEvents[0];
+    },
+    writePort: statements.writePort,
+    peekScreen: statements.peekScreen,
+    pokeScreen(address, value) {
+      statements.pokeScreen(address, value);
+      if (qbScreen.mainPage.isText && address >= 0xb8000) useCells();
+    },
     defseg: _defSeg,
 
     // NEW: Shell
     shell: _shell,
 
-    // NEW: Fullscreen
-    fullscreen: _fullscreen,
+    // NEW: Window
     screenmove: _screenMove,
     screenicon: _screenIcon,
     icon: _icon,
 
-    // NEW: Image destinations
-    dest: _dest,
-    source: _source,
-    font: _setFont,
+    // NEW: Fonts
     loadfont: _loadFont,
-    freefont: _freeFont,
-    fontwidth: _fontWidthFn,
-    fontheight: _fontHeightFn,
 
     // NEW: PRINT USING
     printusing: _printusing,
 
     // NEW: WRITE # helpers
-    writeQuoted: _writeQuoted,
-    fileNewline: FILE_NEWLINE,
-    writeFileLine: _writeFileLine,
 
     // NEW: Memory operations
     memfree: _memfree,
     memcopy: _memcopy,
     memfill: _memfill,
-    memimage: _memimage,
-
-    // NEW: Alpha/Transparency
-    setAlpha: _setAlpha,
-    clearColor: _clearColor,
 
   // QBJS Compatibility Layer
   start: _start,
@@ -4169,10 +4077,6 @@
   
   // Window Coordinate System
   sub_Window: _window,
-  windowContendX: _windowContendX,
-  windowContendY: _windowContendY,
-  windowUnContendX: _windowUnContendX,
-  windowUnContendY: _windowUnContendY,
   
   // Character Mapping
   convertToUTF: _convertToUTF,
@@ -4185,12 +4089,12 @@
   toBoolean: (v) => v ? -1 : 0,
   
   // Graphics
-  sub_Circle: _circle,
-  sub_Line: _line,
-  sub_PSet: _pset,
-  sub_PReset: _preset,
-  sub_Paint: _paint,
-  func_Point: _point,
+  sub_Circle: statements.circle,
+  sub_Line: statements.line,
+  sub_PSet: statements.pset,
+  sub_PReset: statements.preset,
+  sub_Paint: statements.paint,
+  func_Point: statements.point,
 
     // Time
     timer,
@@ -4201,839 +4105,12 @@
 
     // State accessors
     get CSRLIN() {
-      return cursorRow;
+      return qbScreen.cursor().row;
     },
     get POS() {
-      return cursorCol;
+      return qbScreen.cursor().column;
     },
-    screenWidth: _screenWidth,
-    screenHeight: _screenHeight,
-
-    // Internal
-    _keyBuffer: '',
-    _fgColor: fgColor,
-    _bgColor: bgColor,
   };
-
-  // =========================================================================
-  // MOUSE HANDLER
-  // =========================================================================
-
-  let mouseX = 0;
-  let mouseY = 0;
-  let mouseButtons = 0;
-  let _mouseScroll = 0;
-  let _hasMouseInput = false;
-
-  // Mouse event handlers - optimized with RAF throttling
-  // Cache button mapping for efficiency
-  const BUTTON_MAP_DOWN = [1, 4, 2]; // JS button -> QB mask for mousedown
-  const BUTTON_MAP_UP = [~1, ~4, ~2]; // JS button -> QB mask for mouseup (inverted)
-
-  // Throttle mousemove with RAF for smooth performance
-  let _mouseMoveQueued = false;
-  let _lastMouseEvent = null;
-
-  function _processMouseMove() {
-    _mouseMoveQueued = false;
-    if (!_lastMouseEvent) return;
-    _hasMouseInput = true;
-
-    const e = _lastMouseEvent;
-    if (!canvas || canvas.style.display === 'none') {
-      const rect = screen.getBoundingClientRect();
-      mouseX = ((e.clientX - rect.left) / 9) | 0;
-      mouseY = ((e.clientY - rect.top) / 18) | 0;
-    } else {
-      const rect = canvas.getBoundingClientRect();
-      const scaleX = canvas.width / rect.width;
-      const scaleY = canvas.height / rect.height;
-      mouseX = ((e.clientX - rect.left) * scaleX) | 0;
-      mouseY = ((e.clientY - rect.top) * scaleY) | 0;
-    }
-  }
-
-  document.addEventListener(
-    'mousemove',
-    (e) => {
-      _lastMouseEvent = e;
-      if (!_mouseMoveQueued) {
-        _mouseMoveQueued = true;
-        requestAnimationFrame(_processMouseMove);
-      }
-    },
-    { passive: true },
-  );
-
-  document.addEventListener(
-    'mousedown',
-    (e) => {
-      // QB: 1=Left, 2=Right, 4=Middle
-      // JS: 0=Left, 1=Middle, 2=Right
-      const mask = BUTTON_MAP_DOWN[e.button];
-      if (mask) mouseButtons |= mask;
-      _hasMouseInput = true;
-    },
-    { passive: true },
-  );
-
-  document.addEventListener(
-    'mouseup',
-    (e) => {
-      const mask = BUTTON_MAP_UP[e.button];
-      if (mask) mouseButtons &= mask;
-      _hasMouseInput = true;
-    },
-    { passive: true },
-  );
-
-  document.addEventListener('contextmenu', (e) => e.preventDefault());
-
-  function _mouseInput() {
-    // True once after new input, so that `WHILE _MOUSEINPUT: WEND` ends.
-    const hadInput = _hasMouseInput;
-    _hasMouseInput = false;
-    return hadInput ? -1 : 0;
-  }
-
-  function _mouseWheel() {
-    const val = _mouseScroll;
-    _mouseScroll = 0; // Reset after reading
-    return val;
-  }
-
-  function _mouseHide() {
-    document.body.style.cursor = 'none';
-    if (canvas) canvas.style.cursor = 'none';
-  }
-
-  function _mouseShow(style) {
-    const cursorStyle = style || 'default';
-    document.body.style.cursor = cursorStyle;
-    if (canvas) canvas.style.cursor = cursorStyle;
-  }
-
-  // Mouse wheel event - passive for better performance
-  document.addEventListener(
-    'wheel',
-    (e) => {
-      _mouseScroll += e.deltaY > 0 ? 1 : -1;
-      _hasMouseInput = true;
-    },
-    { passive: true },
-  );
-
-  // Global click handler to maintain focus on input fields
-  document.addEventListener('click', () => {
-    const activeInput = /** @type {HTMLInputElement|null} */ (
-      document.querySelector('input.cmd-input')
-    );
-    if (activeInput && document.activeElement !== activeInput) {
-      activeInput.focus();
-    }
-  });
-
-  // Re-focus input when the webview regains focus from VSCode
-  window.addEventListener('focus', () => {
-    const activeInput = /** @type {HTMLInputElement|null} */ (
-      document.querySelector('input.cmd-input')
-    );
-    if (activeInput) {
-      activeInput.focus();
-    }
-  });
-
-  window.addEventListener('dragover', (event) => {
-    if (!acceptFileDropEnabled) return;
-    event.preventDefault();
-  });
-
-  window.addEventListener('drop', (event) => {
-    if (!acceptFileDropEnabled) return;
-    event.preventDefault();
-    droppedFiles = Array.from(event.dataTransfer?.files || []).map(
-      (file) => file.path || file.name || '',
-    );
-  });
-
-  // =========================================================================
-  // ADVANCED KEYBOARD HANDLER
-  // =========================================================================
-
-  const keysDown = new Set();
-  let keyHitBuffer = [];
-  // keyBuffer is already declared at line 34 in the STATE section
-
-  // Map special keys to QBasic scan codes
-  const specialKeys = {
-    ArrowUp: '\x00H',
-    ArrowDown: '\x00P',
-    ArrowLeft: '\x00K',
-    ArrowRight: '\x00M',
-    Home: '\x00G',
-    End: '\x00O',
-    PageUp: '\x00I',
-    PageDown: '\x00Q',
-    Insert: '\x00R',
-    Delete: '\x00S',
-    F1: '\x00;',
-    F2: '\x00<',
-    F3: '\x00=',
-    F4: '\x00>',
-    F5: '\x00?',
-    F6: '\x00@',
-    F7: '\x00A',
-    F8: '\x00B',
-    F9: '\x00C',
-    F10: '\x00D',
-    F11: '\x00\x85',
-    F12: '\x00\x86',
-    Enter: '\r',
-    Escape: '\x1b',
-    Backspace: '\b',
-    Tab: '\t',
-  };
-
-  // Keyboard event listeners with buffer limits
-  const MAX_KEY_BUFFER_SIZE = 256; // Limit buffer size to prevent memory bloat
-  const MAX_INKEY_BUFFER_SIZE = 64;
-
-  document.addEventListener('keydown', (e) => {
-    const keyCode = e.keyCode || e.which;
-    keysDown.add(keyCode);
-
-    // Limit keyHitBuffer size
-    if (keyHitBuffer.length < MAX_KEY_BUFFER_SIZE) {
-      keyHitBuffer.push(keyCode);
-    }
-
-    // Add to INKEY$ buffer with size limit
-    if (keyBuffer.length < MAX_INKEY_BUFFER_SIZE) {
-      if (specialKeys[e.key]) {
-        keyBuffer += specialKeys[e.key];
-      } else if (e.key.length === 1) {
-        keyBuffer += e.key;
-      }
-    }
-
-    // Prevent default for arrow keys and other game keys to avoid scrolling
-    if (
-      [
-        'ArrowUp',
-        'ArrowDown',
-        'ArrowLeft',
-        'ArrowRight',
-        'Space',
-        ' ',
-      ].includes(e.key)
-    ) {
-      e.preventDefault();
-    }
-  });
-
-  document.addEventListener('keyup', (e) => {
-    const keyCode = e.keyCode || e.which;
-    keysDown.delete(keyCode);
-  });
-
-  // inkey function is already defined at line 729
-
-  function _keyDown(keyCode) {
-    // Check if a key is currently held down
-    // QB64 uses scan codes, we'll support both
-    return keysDown.has(keyCode) ? -1 : 0;
-  }
-
-  function _keyHit() {
-    // Return the next key from buffer, or 0 if empty
-    if (keyHitBuffer.length > 0) {
-      return keyHitBuffer.shift();
-    }
-    return 0;
-  }
-
-  function _keyClear(_buffer) {
-    // Clear all key buffers - use .length = 0 for better performance
-    keyHitBuffer.length = 0;
-    keyBuffer = '';
-    keysDown.clear();
-  }
-
-  // =========================================================================
-  // ADVANCED IMAGE HANDLING
-  // =========================================================================
-
-  const images = new Map(); // Image handles
-  const MAX_IMAGES = 100; // Limit number of loaded images
-  let nextImageId = -1000; // Negative IDs for user images
-
-  // Helper to enforce image limit
-  function _enforceImageLimit() {
-    if (images.size >= MAX_IMAGES) {
-      // Remove oldest image (first entry)
-      const oldestId = images.keys().next().value;
-      const oldImg = images.get(oldestId);
-      if (oldImg) {
-        if (oldImg.canvas) {
-          oldImg.canvas.width = 0;
-          oldImg.canvas.height = 0;
-        }
-        oldImg.ctx = null;
-      }
-      images.delete(oldestId);
-      console.warn('[QBasic Runtime] Image limit reached, oldest image removed');
-    }
-  }
-
-  async function _loadImage(url) {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        _enforceImageLimit(); // Ensure we don't exceed limit
-        const id = nextImageId--;
-        const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = img.width;
-        tempCanvas.height = img.height;
-        const tempCtx = tempCanvas.getContext('2d');
-        tempCtx.drawImage(img, 0, 0);
-        images.set(id, {
-          canvas: tempCanvas,
-          ctx: tempCtx,
-          width: img.width,
-          height: img.height,
-        });
-        resolve(id);
-      };
-      img.onerror = () => resolve(-1); // Return -1 on error
-      img.src = url;
-    });
-  }
-
-  function _newImage(width, height, _mode) {
-    _enforceImageLimit(); // Ensure we don't exceed limit
-    const id = nextImageId--;
-    const tempCanvas = document.createElement('canvas');
-    tempCanvas.width = width;
-    tempCanvas.height = height;
-    const tempCtx = tempCanvas.getContext('2d');
-    // Fill with black by default
-    tempCtx.fillStyle = '#000000';
-    tempCtx.fillRect(0, 0, width, height);
-    images.set(id, {
-      canvas: tempCanvas,
-      ctx: tempCtx,
-      width: width,
-      height: height,
-    });
-    return id;
-  }
-
-  function _copyImage(srcId) {
-    const src = images.get(srcId);
-    if (!src) return -1;
-
-    _enforceImageLimit(); // Ensure we don't exceed limit
-    const id = nextImageId--;
-    const tempCanvas = document.createElement('canvas');
-    tempCanvas.width = src.width;
-    tempCanvas.height = src.height;
-    const tempCtx = tempCanvas.getContext('2d');
-    tempCtx.drawImage(src.canvas, 0, 0);
-    images.set(id, {
-      canvas: tempCanvas,
-      ctx: tempCtx,
-      width: src.width,
-      height: src.height,
-    });
-    return id;
-  }
-
-  function _freeImage(imageId) {
-    const img = images.get(imageId);
-    if (img) {
-      // Release canvas memory by setting dimensions to 0
-      if (img.canvas) {
-        img.canvas.width = 0;
-        img.canvas.height = 0;
-      }
-      img.ctx = null;
-      images.delete(imageId);
-    }
-  }
-
-  function _putImage(dx1, dy1, dx2, dy2, srcId, dstId, sx1, sy1, sx2, sy2) {
-    // Get source image
-    const src = srcId ? images.get(srcId) : null;
-    const srcCanvas = src ? src.canvas : canvas;
-
-    // Get destination context
-    let dstCtx = ctx;
-    if (dstId && images.has(dstId)) {
-      dstCtx = images.get(dstId).ctx;
-    }
-
-    if (!srcCanvas || !dstCtx) return;
-
-    // Calculate dimensions
-    const srcW = sx2 !== undefined ? Math.abs(sx2 - sx1) : srcCanvas.width;
-    const srcH = sy2 !== undefined ? Math.abs(sy2 - sy1) : srcCanvas.height;
-    const dstW = dx2 !== undefined ? Math.abs(dx2 - dx1) : srcW;
-    const dstH = dy2 !== undefined ? Math.abs(dy2 - dy1) : srcH;
-    const normalizedSrcW = Math.max(0, Math.trunc(Number(srcW) || 0));
-    const normalizedSrcH = Math.max(0, Math.trunc(Number(srcH) || 0));
-    const normalizedDstW = Math.max(0, Math.trunc(Number(dstW) || 0));
-    const normalizedDstH = Math.max(0, Math.trunc(Number(dstH) || 0));
-
-    if (
-      normalizedSrcW <= 0 ||
-      normalizedSrcH <= 0 ||
-      normalizedDstW <= 0 ||
-      normalizedDstH <= 0
-    ) {
-      return;
-    }
-
-    dstCtx.drawImage(
-      srcCanvas,
-      sx1 || 0,
-      sy1 || 0,
-      normalizedSrcW,
-      normalizedSrcH,
-      dx1 || 0,
-      dy1 || 0,
-      normalizedDstW,
-      normalizedDstH,
-    );
-  }
-
-  function _printString(x, y, text, fontHandle) {
-    if (!ctx) return;
-    const fh = _fontHandles.get(fontHandle != null ? fontHandle : _currentFontHandle);
-    ctx.font = fh ? fh.size + ' ' + fh.name : '16px monospace';
-    ctx.fillStyle = _cssColor();
-    const lineH = fh ? fh.height : 16;
-    ctx.fillText(String(text), x, y + lineH);
-  }
-
-  // =========================================================================
-  // ADVANCED SOUND HANDLING
-  // =========================================================================
-
-  const sounds = new Map();
-  const MAX_SOUNDS = 32; // Limit number of loaded sounds
-  let nextSoundId = 1;
-  const rawSoundState = {
-    handle: 0,
-    sampleRate: 44100,
-    samplesQueued: 0,
-  };
-
-  // Helper to enforce sound limit
-  function _enforceSoundLimit() {
-    if (sounds.size >= MAX_SOUNDS) {
-      // Remove oldest sound (first entry)
-      const oldestId = sounds.keys().next().value;
-      const oldAudio = sounds.get(oldestId);
-      if (oldAudio) {
-        try {
-          oldAudio.pause();
-          oldAudio.removeAttribute('src');
-          oldAudio.load();
-        } catch (_e) {
-          /* ignore */
-        }
-      }
-      sounds.delete(oldestId);
-      console.warn('[QBasic Runtime] Sound limit reached, oldest sound removed');
-    }
-  }
-
-  function _getSoundHandle(sid) {
-    return sounds.get(Number(sid));
-  }
-
-  function _normalizeSoundVolume(volume) {
-    const numeric = Number(volume);
-    if (!Number.isFinite(numeric)) return 1;
-    if (numeric > 1) return Math.max(0, Math.min(1, numeric / 100));
-    return Math.max(0, Math.min(1, numeric));
-  }
-
-  function _safePlayAudio(audio) {
-    const playPromise = audio.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {});
-    }
-  }
-
-  async function _sndOpen(filename) {
-    return new Promise((resolve) => {
-      _enforceSoundLimit(); // Ensure we don't exceed limit
-
-      const audio = new Audio(filename);
-      audio.preload = 'auto';
-      audio.volume = 1;
-      audio.dataset.qbasicBalance = '0';
-
-      // Use one-time event handlers
-      const onReady = () => {
-        audio.removeEventListener('canplaythrough', onReady);
-        audio.removeEventListener('error', onError);
-        const id = nextSoundId++;
-        sounds.set(id, audio);
-        resolve(id);
-      };
-
-      const onError = () => {
-        audio.removeEventListener('canplaythrough', onReady);
-        audio.removeEventListener('error', onError);
-        resolve(-1);
-      };
-
-      audio.addEventListener('canplaythrough', onReady, { once: true });
-      audio.addEventListener('error', onError, { once: true });
-      audio.src = filename;
-    });
-  }
-
-  function _sndPlay(sid) {
-    const audio = _getSoundHandle(sid);
-    if (audio) {
-      audio.currentTime = 0;
-      audio.loop = false;
-      _safePlayAudio(audio);
-    }
-  }
-
-  function _sndLoop(sid) {
-    const audio = _getSoundHandle(sid);
-    if (audio) {
-      audio.currentTime = 0;
-      audio.loop = true;
-      _safePlayAudio(audio);
-    }
-  }
-
-  async function _sndPlayFile(filename, volume) {
-    const soundId = await _sndOpen(filename);
-    if (soundId === -1) return -1;
-    _sndVol(soundId, volume);
-    _sndPlay(soundId);
-    return soundId;
-  }
-
-  function _sndStop(sid) {
-    const audio = _getSoundHandle(sid);
-    if (!audio) return;
-    audio.pause();
-    try {
-      audio.currentTime = 0;
-    } catch (_e) {
-      /* ignore */
-    }
-  }
-
-  function _sndVol(sid, volume) {
-    const audio = _getSoundHandle(sid);
-    if (!audio) return 0;
-    audio.volume = _normalizeSoundVolume(volume);
-    return audio.volume;
-  }
-
-  function _sndPause(sid) {
-    const audio = _getSoundHandle(sid);
-    if (!audio) return;
-    audio.pause();
-  }
-
-  function _sndBal(sid, balance) {
-    const audio = _getSoundHandle(sid);
-    if (!audio) return 0;
-    const pan = Math.max(-1, Math.min(1, Number(balance) || 0));
-    audio.dataset.qbasicBalance = String(pan);
-    return pan;
-  }
-
-  function _sndSetPos(sid, position) {
-    const audio = _getSoundHandle(sid);
-    if (!audio) return 0;
-    const seconds = Math.max(0, Number(position) || 0);
-    try {
-      audio.currentTime = seconds;
-    } catch (_e) {
-      /* ignore */
-    }
-    return Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
-  }
-
-  function _sndGetPos(sid) {
-    const audio = _getSoundHandle(sid);
-    if (!audio) return 0;
-    return Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
-  }
-
-  function _sndLen(sid) {
-    const audio = _getSoundHandle(sid);
-    if (!audio) return 0;
-    return Number.isFinite(audio.duration) ? audio.duration : 0;
-  }
-
-  function _sndPlaying(sid) {
-    const audio = _getSoundHandle(sid);
-    if (!audio) return 0;
-    return !audio.paused && !audio.ended ? -1 : 0;
-  }
-
-  function _sndClose(sid) {
-    const audio = _getSoundHandle(sid);
-    if (audio) {
-      audio.pause();
-      audio.currentTime = 0;
-      sounds.delete(sid);
-    }
-  }
-
-  function _sndOpenRaw(sampleRate) {
-    rawSoundState.handle = nextSoundId++;
-    rawSoundState.sampleRate = Math.max(8000, Math.trunc(Number(sampleRate) || 44100));
-    rawSoundState.samplesQueued = 0;
-    return rawSoundState.handle;
-  }
-
-  function _sndRaw(left, right) {
-    if (!rawSoundState.handle) {
-      _sndOpenRaw(44100);
-    }
-    const leftSample = Math.max(-1, Math.min(1, Number(left) || 0));
-    const rightSample = right === undefined
-      ? leftSample
-      : Math.max(-1, Math.min(1, Number(right) || 0));
-    if (Number.isFinite(leftSample) && Number.isFinite(rightSample)) {
-      rawSoundState.samplesQueued++;
-    }
-    return rawSoundState.samplesQueued;
-  }
-
-  function _sndRawLen() {
-    return rawSoundState.samplesQueued / rawSoundState.sampleRate;
-  }
-
-  function _sndRate() {
-    return rawSoundState.sampleRate;
-  }
-
-  function _sndRawDone() {
-    rawSoundState.samplesQueued = 0;
-    return -1;
-  }
-
-  function _console(enabled) {
-    consoleEnabled = Boolean(enabled);
-    const visibility = consoleEnabled ? 'visible' : 'hidden';
-    if (screen) screen.style.visibility = visibility;
-    if (canvas) canvas.style.visibility = visibility;
-  }
-
-  function _consoletitle(title) {
-    const normalized = normalizeCrtText(title);
-    document.title = normalized || 'QBasic Nexus CRT';
-  }
-
-  function _consoleinput() {
-    return keyBuffer.length > 0 ? inkey() : '';
-  }
-
-  function _acceptFileDrop(enabled) {
-    acceptFileDropEnabled = Boolean(enabled);
-    if (monitor) {
-      monitor.dataset.acceptFileDrop = acceptFileDropEnabled ? 'true' : 'false';
-    }
-  }
-
-  function _totalDroppedFiles() {
-    return droppedFiles.length;
-  }
-
-  function _droppedFile(index) {
-    const idx = Math.max(0, Math.floor(Number(index) || 1) - 1);
-    return droppedFiles[idx] || '';
-  }
-
-  function _finishDrop() {
-    droppedFiles = [];
-    return '';
-  }
-
-  function _screenHide() {
-    if (monitor) {
-      monitor.style.visibility = 'hidden';
-    }
-  }
-
-  function _screenShow() {
-    if (monitor) {
-      monitor.style.visibility = 'visible';
-    }
-  }
-
-  function _screenExists() {
-    return monitor ? -1 : 0;
-  }
-
-  function _resize(mode) {
-    resizeMode = String(mode ?? 'ON').toUpperCase();
-    if (monitor) {
-      monitor.dataset.resizeMode = resizeMode;
-    }
-  }
-
-  function _resizeWidth() {
-    return Math.max(
-      1,
-      Math.round(
-        canvas?.clientWidth ||
-          screen?.clientWidth ||
-          monitor?.clientWidth ||
-          window.innerWidth ||
-          640,
-      ),
-    );
-  }
-
-  function _resizeHeight() {
-    return Math.max(
-      1,
-      Math.round(
-        canvas?.clientHeight ||
-          screen?.clientHeight ||
-          monitor?.clientHeight ||
-          window.innerHeight ||
-          400,
-      ),
-    );
-  }
-
-  function _screenWidth(imageHandle) {
-    const image = images.get(Number(imageHandle));
-    if (image?.width) return image.width;
-    return Math.max(1, Math.round(canvas?.width || 640));
-  }
-
-  function _screenHeight(imageHandle) {
-    const image = images.get(Number(imageHandle));
-    if (image?.height) return image.height;
-    return Math.max(1, Math.round(canvas?.height || 400));
-  }
-
-  function _openhost(protocol) {
-    const id = nextNetworkHandle++;
-    networkHandles.set(id, {
-      mode: 'host',
-      protocol: String(protocol ?? ''),
-      connected: true,
-      address: `host:${String(protocol ?? '').toLowerCase()}`,
-    });
-    return id;
-  }
-
-  function _openclient(protocol, address) {
-    const id = nextNetworkHandle++;
-    networkHandles.set(id, {
-      mode: 'client',
-      protocol: String(protocol ?? ''),
-      connected: true,
-      address: String(address ?? ''),
-    });
-    return id;
-  }
-
-  function _openconnection(handle) {
-    const numericHandle = Number(handle);
-    return networkHandles.has(numericHandle) ? numericHandle : -1;
-  }
-
-  function _connected(handle) {
-    return networkHandles.get(Number(handle))?.connected ? -1 : 0;
-  }
-
-  function _connectionaddress(handle) {
-    return networkHandles.get(Number(handle))?.address || '';
-  }
-
-  // =========================================================================
-  // RGB COLOR FUNCTIONS
-  // =========================================================================
-
-  function _rgb32(r, g, b, a) {
-    if (a === undefined) a = 255;
-    return (
-      (((a & 0xff) << 24) | ((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff)) >>> 0
-    );
-  }
-
-  function _rgba32(r, g, b, a) {
-    return _rgb32(r, g, b, a);
-  }
-
-  function _red32(rgb) {
-    return (rgb >> 16) & 0xff;
-  }
-
-  function _green32(rgb) {
-    return (rgb >> 8) & 0xff;
-  }
-
-  function _blue32(rgb) {
-    return rgb & 0xff;
-  }
-
-  function _alpha32(rgb) {
-    return (rgb >> 24) & 0xff;
-  }
-
-  // =========================================================================
-  // PERFORMANCE CONTROLS
-  // =========================================================================
-
-  let _limitFps = 0;
-  let lastFrameTime = 0;
-
-  async function _limit(fps) {
-    if (fps <= 0) return;
-
-    const frameTime = 1000 / fps;
-    const now = performance.now();
-    const elapsed = now - lastFrameTime;
-
-    if (elapsed < frameTime) {
-      await sleep(frameTime - elapsed);
-    }
-    lastFrameTime = performance.now();
-  }
-
-  function _display() {
-    // In browser, canvas auto-displays. This is a no-op but included for compatibility.
-    // Could be used for double-buffering in future.
-  }
-
-  // =========================================================================
-  // ADVANCED MATH FUNCTIONS
-  // =========================================================================
-
-  function _ceil(x) {
-    return Math.ceil(x);
-  }
-
-  function _round(x) {
-    return Math.round(x);
-  }
-
-  function _hypot(x, y) {
-    return Math.hypot(x, y);
-  }
-
-  // d2r and r2d are defined in QBJS Compatibility section below
 
   // =========================================================================
   // QUEST HUD
@@ -5072,30 +4149,10 @@
 
   async function resetRuntimeState() {
     runId++;
-    await _resetFiles();
-
     // Stop all sounds and reset audio system
     soundSystem.reset();
-
-    // Clear all images from memory - release canvas resources
-    for (const [_id, img] of images) {
-      try {
-        if (img.canvas) {
-          img.canvas.width = 0;
-          img.canvas.height = 0;
-        }
-        if (img.ctx) {
-          img.ctx = null;
-        }
-      } catch (_e) {
-        /* ignore */
-      }
-    }
-    images.clear();
-
-    // Clear image buffers (GET/PUT) - ImageData doesn't need explicit cleanup
-    imageBuffers.clear();
-    _nextBufferId = 1;
+    clearTimeout(rawSound.timer);
+    Object.assign(rawSound, { left: [], right: [], playUntil: 0, handle: 0, timer: null });
 
     // Close all audio handles - properly release audio resources
     for (const [_id, audio] of sounds) {
@@ -5110,18 +4167,18 @@
     sounds.clear();
     nextSoundId = 1;
 
-    // Clear any remaining VFS file handles
-    for (const key of Object.keys(fileHandles)) {
-      delete fileHandles[key];
-    }
+    programFiles.clear();
+    currentVfsDir = VFS_ROOT;
 
     // Clear keyboard/mouse state
     keysDown.clear();
     keyHitBuffer.length = 0; // Faster than reassigning
-    _mouseScroll = 0;
-    mouseButtons = 0;
-    _lastMouseEvent = null;
-    _mouseMoveQueued = false;
+    keyQueue.length = 0;
+    mouseMessages = [];
+    Object.assign(mouse, { x: 0, y: 0, buttons: 0, wheel: 0, movementX: 0, movementY: 0 });
+    deviceState = null;
+    pressedSince.clear();
+    for (const element of document.querySelectorAll?.('.canvas-input, .qb-dialog, .qb-note') || []) element.remove();
 
     // Cancel any pending print batch
     if (printBatchTimer) {
@@ -5136,28 +4193,23 @@
 
     // Clear caches to free memory (they will repopulate on use)
     _glowCache.clear();
-    _colorRGBCache.clear();
     resetChunkTransfer();
 
     // Clear screen - use textContent for faster DOM clear
     screen.textContent = '';
 
     // Reset state
-    cursorRow = 1;
-    cursorCol = 1;
-    fgColor = 7;
-    bgColor = 0;
-    keyBuffer = '';
+    usesCells = false;
+    usesLatinText = false;
+    qbScreen.reset();
+    showScreen();
+    syncColors();
     currentSourceLine = 0;
     nextPromptId = 1;
     lastFrameTime = 0;
-    lastX = 0;
-    lastY = 0;
-    nextImageId = -1000;
     _defSegBase = 0;
     _mainMemory.fill(0);
     _ioPorts.fill(0);
-    consoleEnabled = true;
     acceptFileDropEnabled = false;
     droppedFiles = [];
     resizeMode = 'ON';
@@ -5171,27 +4223,6 @@
     if (screen) screen.style.visibility = 'visible';
     if (canvas) canvas.style.visibility = 'visible';
 
-    // Reset font system
-    _fontHandles.clear();
-    _nextFontHandle = 1;
-    _currentFontHandle = 0;
-
-    for (let i = 0; i < DEFAULT_COLORS.length; i++) {
-      COLORS[i] = DEFAULT_COLORS[i];
-    }
-
-    // Clear graphics canvas
-    if (ctx && canvas) {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
-
-    // Clear temp canvas to free memory
-    if (_tempCanvas) {
-      _tempCanvas.width = 0;
-      _tempCanvas.height = 0;
-    }
-
     emitRuntimeEvent('clear', {
       reason: 'runtime_reset',
       sourceLine: 0,
@@ -5203,8 +4234,10 @@
       filename: filename || 'Program',
       sourceLine: 0,
     });
-    print('▶ RUNNING: ' + (filename || 'Program'), true);
-    print('', true);
+    // Only a note in the text layer: the screen of the program is still empty.
+    const banner = '▶ RUNNING: ' + (filename || 'Program') + CRT_NEWLINE + CRT_NEWLINE;
+    queueOutputChunk(banner, { newline: true });
+    showInTextLayer(banner);
 
     try {
       const execution = (0, eval)(code);
@@ -5236,6 +4269,10 @@
 
       case 'clear':
         cls();
+        break;
+
+      case 'file_data':
+        fileRequests.get(message.id)?.(message.data);
         break;
 
       // ── Chunked transfer support (Phase 3.1) ─────────────────────

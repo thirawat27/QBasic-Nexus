@@ -1,12 +1,54 @@
 // Auto-extracted Mixin
 'use strict';
 const { TokenType } = require('../constants');
+const { CLEAR_MARK } = require('./runtime-extra');
+
+const ON_OFF = ['ON', 'OFF'];
+const TOGGLE = ['ON', 'OFF', '_TOGGLE'];
+/**
+ * Statements that the CRT carries out: the name, the method of the runtime and
+ * the words that stand for themselves. The other arguments are expressions.
+ */
+const HOST_STATEMENTS = [
+  ['_AUTODISPLAY', 'autodisplay'],
+  ['_BLINK', 'blink', ON_OFF],
+  ['_PRINTIMAGE', 'printimage'],
+  ['_SCREENPRINT', 'screenprintText'],
+  ['_SCREENCLICK', 'screenclick'],
+  ['_ALLOWFULLSCREEN', 'allowfullscreen', ['_OFF', 'OFF', '_STRETCH', '_SQUAREPIXELS', '_SMOOTH', '_ALL']],
+  ['_CLIPBOARDIMAGE', 'clipboardimage'],
+  ['_FPS', 'fps', ['_AUTO']],
+  ['_FINISHDROP', 'finishdrop'],
+  ['_BLEND', 'blend'],
+  ['_DONTBLEND', 'dontblend'],
+  ['_PALETTECOLOR', 'setPaletteColor'],
+  ['_COPYPALETTE', 'copypalette'],
+  ['_FREEFONT', 'freefont'],
+  ['_PRINTMODE', 'printmode', ['_FILLBACKGROUND', '_KEEPBACKGROUND', '_ONLYBACKGROUND']],
+  ['_DISPLAYORDER', 'displayorder', ['_SOFTWARE', '_HARDWARE', '_HARDWARE1', '_GLRENDER']],
+  ['_DEPTHBUFFER', 'depthbuffer', ['ON', 'OFF', 'LOCK', '_CLEAR']],
+  ['_GLRENDER', 'glrender', ['_BEHIND', '_ONTOP', '_ONLY']],
+  ['_SNDRAWDONE', 'sndrawdone'],
+  ['_SNDPLAYCOPY', 'sndplaycopy'],
+  ['_SNDLIMIT', 'sndlimit'],
+  ['_SNDBAL', 'sndbal'],
+  ['_MIDISOUNDBANK', 'midisoundbank'],
+  ['_WAVE', 'wave'],
+  ['_SNDRAWBATCH', 'sndrawbatch'],
+  ['_CAPSLOCK', 'setCapslock', TOGGLE],
+  ['_NUMLOCK', 'setNumlock', TOGGLE],
+  ['_SCROLLLOCK', 'setScrolllock', TOGGLE],
+  ['_CONSOLEFONT', 'consolefont'],
+  ['_CONSOLECURSOR', 'consolecursor', ['_SHOW', '_HIDE']],
+  ['_WINDOWSIZELIMIT', 'windowsizelimit'],
+  ['_SAVEIMAGE', 'saveimage'],
+  ['_UPRINTSTRING', 'uprintstring'],
+  ['_MOUSECURSOR', 'mousecursor'],
+  ['_MOUSEHIDE', 'mousehide', ['_DISABLE']],
+];
 
 const STATEMENT_DISPATCH = Object.freeze({
-  DECLARE(parser) {
-    parser._advance();
-    return parser._skipToEndOfLine();
-  },
+  DECLARE: (parser) => { parser._advance(); return parser._parseDeclare(); },
   PRINT: (parser) => { parser._advance(); return parser._parsePrint(); },
   INPUT: (parser) => { parser._advance(); return parser._parseInput(); },
   LINE(parser) {
@@ -20,13 +62,13 @@ const STATEMENT_DISPATCH = Object.freeze({
   PAINT: (parser) => { parser._advance(); return parser._parsePaint(); },
   GET(parser) {
     parser._advance();
-    return parser._peek()?.type === TokenType.PUNCTUATION && parser._peek()?.value === '#'
+    return parser._isFileTransfer()
       ? parser._parseGetFile()
       : parser._parseGet();
   },
   PUT(parser) {
     parser._advance();
-    return parser._peek()?.type === TokenType.PUNCTUATION && parser._peek()?.value === '#'
+    return parser._isFileTransfer()
       ? parser._parsePutFile()
       : parser._parsePut();
   },
@@ -62,10 +104,7 @@ const STATEMENT_DISPATCH = Object.freeze({
   LSET: (parser) => { parser._advance(); return parser._parseLsetStatement(); },
   RSET: (parser) => { parser._advance(); return parser._parseRsetStatement(); },
   LET: (parser) => { parser._advance(); return parser._parseAssignment(); },
-  CLS(parser) {
-    parser._advance();
-    return parser._emit('_cls();');
-  },
+  CLS: (parser) => { parser._advance(); return parser._parseCls(); },
   LOCATE: (parser) => { parser._advance(); return parser._parseLocate(); },
   COLOR: (parser) => { parser._advance(); return parser._parseColor(); },
   SCREEN: (parser) => { parser._advance(); return parser._parseScreen(); },
@@ -99,6 +138,9 @@ const STATEMENT_DISPATCH = Object.freeze({
   ON: (parser) => { parser._advance(); return parser._parseOnStatement(); },
   RESUME: (parser) => { parser._advance(); return parser._parseResume(); },
   CALL: (parser) => { parser._advance(); return parser._parseCall(); },
+  INTERRUPT: (parser) => parser._parseInterrupt(),
+  INTERRUPTX: (parser) => parser._parseInterrupt(),
+  ABSOLUTE: (parser) => parser._parseCallAbsolute(),
   SHARED: (parser) => { parser._advance(); return parser._parseSharedStatement(); },
   SUB: (parser) => { parser._advance(); return parser._parseSub(); },
   FUNCTION: (parser) => { parser._advance(); return parser._parseFunction(); },
@@ -147,7 +189,6 @@ const STATEMENT_DISPATCH = Object.freeze({
   SHELL: (parser) => { parser._advance(); return parser._parseShell(); },
   _SHELL: (parser) => { parser._advance(); return parser._parseShell(); },
   _TITLE: (parser) => { parser._advance(); return parser._parseTitle(); },
-  _FULLSCREEN: (parser) => { parser._advance(); return parser._parseFullscreen(); },
   _SCREENMOVE: (parser) => { parser._advance(); return parser._parseScreenMove(); },
   _SCREENICON: (parser) => { parser._advance(); return parser._parseScreenIcon(); },
   _SCREENHIDE: (parser) => { parser._advance(); return parser._parseScreenHide(); },
@@ -155,15 +196,10 @@ const STATEMENT_DISPATCH = Object.freeze({
   _ICON: (parser) => { parser._advance(); return parser._parseIcon(); },
   _DEST: (parser) => { parser._advance(); return parser._parseDest(); },
   _SOURCE: (parser) => { parser._advance(); return parser._parseSource(); },
-  _AUTODISPLAY(parser) {
-    parser._advance();
-    return parser._emit('// _AUTODISPLAY - default in web');
-  },
   _FONT: (parser) => { parser._advance(); return parser._parseFont(); },
   _SNDSTOP: (parser) => { parser._advance(); return parser._parseSndStop(); },
   _SNDVOL: (parser) => { parser._advance(); return parser._parseSndVol(); },
   _SNDPAUSE: (parser) => { parser._advance(); return parser._parseSndPause(); },
-  _SNDBAL: (parser) => { parser._advance(); return parser._parseSndBal(); },
   _SNDSETPOS: (parser) => { parser._advance(); return parser._parseSndSetPos(); },
   _SNDRAW: (parser) => { parser._advance(); return parser._parseSndRaw(); },
   _MEMGET: (parser) => { parser._advance(); return parser._parseMemGet(); },
@@ -171,21 +207,19 @@ const STATEMENT_DISPATCH = Object.freeze({
   _MEMFREE: (parser) => { parser._advance(); return parser._parseMemFree(); },
   _MEMCOPY: (parser) => { parser._advance(); return parser._parseMemCopy(); },
   _MEMFILL: (parser) => { parser._advance(); return parser._parseMemFill(); },
+  _CLIPBOARD$: (parser) => { parser._advance(); return parser._parseClipboard(); },
   _CLIPBOARD: (parser) => { parser._advance(); return parser._parseClipboard(); },
   _PUTIMAGE: (parser) => { parser._advance(); return parser._parsePutImage(); },
+  _MAPTRIANGLE: (parser) => { parser._advance(); return parser._parseMapTriangle(); },
   _PRINTSTRING: (parser) => { parser._advance(); return parser._parsePrintString(); },
   _FREEIMAGE: (parser) => { parser._advance(); return parser._parseFreeImage(); },
   _SETALPHA: (parser) => { parser._advance(); return parser._parseSetAlpha(); },
   _CLEARCOLOR: (parser) => { parser._advance(); return parser._parseClearColor(); },
-  _MOUSEHIDE(parser) {
-    parser._advance();
-    return parser._emit('_runtime.mousehide?.();');
-  },
   _MOUSESHOW: (parser) => { parser._advance(); return parser._parseMouseShow(); },
   _MOUSEMOVE: (parser) => { parser._advance(); return parser._parseMouseMove(); },
   _KEYCLEAR(parser) {
     parser._advance();
-    return parser._emit('_runtime.keyclear?.();');
+    return parser._parseKeyClear();
   },
   _SNDPLAY: (parser) => { parser._advance(); return parser._parseSndPlay(); },
   _SNDLOOP: (parser) => { parser._advance(); return parser._parseSndLoop(); },
@@ -199,7 +233,6 @@ const STATEMENT_DISPATCH = Object.freeze({
   KEY: (parser) => { parser._advance(); return parser._parseKey(); },
   STRIG: (parser) => { parser._advance(); return parser._parseStrig(); },
   TIMER: (parser) => { parser._advance(); return parser._parseTimer(); },
-  FRE: (parser) => { parser._advance(); return parser._parseFre(); },
   ENVIRON: (parser) => { parser._advance(); return parser._parseEnviron(); },
   'DATE$': (parser) => { parser._advance(); return parser._parseDate$(); },
   'TIME$': (parser) => { parser._advance(); return parser._parseTime$(); },
@@ -225,9 +258,161 @@ const STATEMENT_DISPATCH = Object.freeze({
   _KEYHIT: (parser) => { parser._advance(); return parser._parseKeyHit(); },
   _RESIZE: (parser) => { parser._advance(); return parser._parseResize(); },
   'MID$': (parser) => { parser._advance(); return parser._parseMidAssignment(); },
+  ASC: (parser) => { parser._advance(); return parser._parseAscAssignment(); },
+  _DEFINE: (parser) => { parser._advance(); return parser._parseDefine(); },
+  _FULLSCREEN(parser) {
+    parser._advance();
+    const args = parser._parseHostArguments(['_OFF', 'OFF', '_STRETCH', '_SQUAREPIXELS', '_SMOOTH']);
+    return parser._emit(`_fullscreen(${args.join(', ') || '0'});`);
+  },
+  _ECHO: (parser) => { parser._advance(); return parser._emit(`console.log(${parser._parseExpr()});`); },
+  _CONTROLCHR: (parser) => parser._parseHostStatement('controlchr', ['ON', 'OFF']),
+  _MAPUNICODE: (parser) => { parser._advance(); return parser._parseMapUnicode(); },
+  _ASSERT: (parser) => { parser._advance(); return parser._parseAssert(); },
+  _LOGTRACE: (parser) => parser._parseHelperCall('_xWriteLog', '"TRACE"'),
+  _LOGINFO: (parser) => parser._parseHelperCall('_xWriteLog', '"INFO"'),
+  _LOGWARN: (parser) => parser._parseHelperCall('_xWriteLog', '"WARN"'),
+  _LOGERROR: (parser) => parser._parseHelperCall('_xWriteLog', '"ERROR"'),
+  _WRITEFILE: (parser) => parser._parseHelperCall('await _xWriteWholeFile'),
+  _EMBEDDATA: (parser) => parser._parseHelperCall('_xEmbed'),
+  _MESSAGEBOX: (parser) => parser._parseHelperCall('await _xMessageBox'),
+  _NOTIFYPOPUP: (parser) => parser._parseHelperCall('await _xNotify'),
+  BSAVE: (parser) => parser._parseHelperCall('await _xBsave'),
+  BLOAD: (parser) => parser._parseHelperCall('await _xBload'),
+  // The console takes the output where it is a window of its own.
+  '$CONSOLE:ONLY': (parser) => {
+    parser._advance();
+    parser._emit('_runtime.consoleOnly?.();');
+  },
+  $ASSERTS(parser) {
+    parser._advance();
+    parser.hasAsserts = true;
+    return parser._skipToEndOfLine();
+  },
+  ...Object.fromEntries(
+    HOST_STATEMENTS.map(([name, method, words]) => [name, (parser) => parser._parseHostStatement(method, words)]),
+  ),
 });
 
 module.exports = {
+/** The arguments up to the end of the statement; `undefined` for a gap. */
+_parseHostArguments(words = []) {
+    const args = [];
+    while (!this._isStmtEnd()) {
+      const word = String(this._peek()?.value || '').toUpperCase();
+      if (words.includes(word)) {
+        this._advance();
+        args.push(JSON.stringify(word));
+      } else if (this._checkPunc(',')) {
+        args.push('undefined');
+      } else if (this._checkPunc('(') && this._isPointArgument()) {
+        // `(x, y)` or `(x, y)-(x, y)`: two or four arguments.
+        do {
+          this._matchPunc('(');
+          args.push(this._parseExpr());
+          this._matchPunc(',');
+          args.push(this._parseExpr());
+          this._matchPunc(')');
+        } while (this._matchOp('-'));
+      } else {
+        this._matchOp('=');
+        args.push(this._parseExpr());
+      }
+      if (!this._matchPunc(',')) break;
+    }
+    return args;
+  },
+
+  /** True for `(a, b)`: parentheses with a comma of their own. */
+  _isPointArgument() {
+    let depth = 0;
+    for (let index = this.pos; index < this.tokens.length; index++) {
+      const token = this.tokens[index];
+      if (token.type === TokenType.NEWLINE || token.type === TokenType.EOF) return false;
+      if (token.type !== TokenType.PUNCTUATION) continue;
+      if (token.value === '(') depth++;
+      else if (token.value === ',' && depth === 1) return true;
+      else if (token.value === ')' && --depth === 0) return false;
+    }
+    return false;
+  },
+
+_parseHostStatement(method, words) {
+    this._advance();
+    this._emit(`await _runtime.${method}?.(${this._parseHostArguments(words).join(', ')});`);
+  },
+
+_parseHelperCall(helper, ...first) {
+    this._advance();
+    this._emit(`${helper}(${[...first, ...this._parseHostArguments()].join(', ')});`);
+  },
+
+/** `_ASSERT test, message$`, which only counts after $ASSERTS. */
+_parseAssert() {
+    const args = this._parseHostArguments();
+    if (this.hasAsserts) this._emit(`_xAssert(${args.join(', ')});`);
+  },
+
+_parseMapUnicode() {
+    const unicode = this._parseExpr();
+    this._matchKw('TO');
+    this._emit(`_xSetUnicode(${unicode}, ${this._parseExpr()});`);
+  },
+
+/** `_DEFINE A-C, X AS LONG`: DEFINT for every type. */
+_parseDefine() {
+    const start = this.pos;
+    while (!this._isStmtEnd() && !this._checkKw('AS')) this._advance();
+    if (!this._matchKw('AS')) return;
+    const spec = this._parseTypeSpec('');
+    const end = this.pos;
+    this.pos = start;
+    this._parseDefType(spec.kind === 'string' ? 'STRING' : spec.typeName);
+    this.pos = end;
+  },
+
+_parseAscAssignment() {
+    this._matchPunc('(');
+    const target = this._parseAssignableTarget({ contextLabel: 'ASC assignment target' });
+    const position = this._matchPunc(',') ? this._parseExpr() : '1';
+    this._matchPunc(')');
+    this._consumeOp('=');
+    this._emit(`${target.targetExpr} = _xAscAssign(${target.targetExpr}, ${position}, ${this._parseExpr()});`);
+  },
+
+_parseCls() {
+    // CLS [method] [, background colour] [, image]
+    this._emit(`_cls(${this._parseHostArguments().join(', ')});`);
+  },
+
+/**
+ * `DECLARE SUB x (...)` says nothing new. DECLARE LIBRARY names functions of a
+ * C library, which cannot run here: a call of one is error 73.
+ */
+_parseDeclare() {
+    const words = [];
+    while (!this._isLineEnd()) words.push(String(this._advance().value).toUpperCase());
+    if (!words.includes('LIBRARY')) return;
+    this._recordCompatibilityWarning(
+      'DECLARE LIBRARY',
+      'Functions of C libraries cannot run in the CRT. Calling one gives error 73.',
+    );
+    while (!this._isEnd() && !(this._checkKw('END') && this.tokens[this.pos + 1]?.value === 'DECLARE')) {
+      if (this._matchKw('SUB') || this._matchKw('FUNCTION')) {
+        const id = this._consume(TokenType.IDENTIFIER);
+        const name = this._resolveStorageName(id?.value);
+        if (id && !this.libraryNames.has(name)) {
+          this.libraryNames.add(name);
+          this._emitDeclaration(`var ${name} = async () => { throw _qbMakeRuntimeError(73, undefined, _currentSourceLine); };`);
+        }
+      }
+      this._skipToEndOfLine();
+      if (this._advance() === undefined) break;
+    }
+    this._matchKw('END');
+    this._matchKw('DECLARE');
+  },
+
 _parseStatement() {
     const token = this._peek();
     if (!token) return;
@@ -235,8 +420,7 @@ _parseStatement() {
     if (token.type === TokenType.KEYWORD) {
       const handler = STATEMENT_DISPATCH[token.value];
       if (handler) return handler(this);
-      this._advance();
-      return;
+      this._raiseSyntaxError(`${token.value} cannot start a statement.`, token);
     }
 
     if (token.type === TokenType.IDENTIFIER) {
@@ -310,11 +494,15 @@ _parseStatement() {
    * variables of those names instead of new locals.
    */
   _parseSharedStatement() {
+    if (this._matchKw('AS')) this._parseTypeSpec('');
     do {
       const id = this._consume(TokenType.IDENTIFIER);
       if (!id) break;
+      const isArray = this._matchPunc('(');
+      if (isArray) this._matchPunc(')');
+      const isUnknown = !isArray && !this.scopes[0].has(id.value);
+      if (isUnknown) this._declareForModule(id.value, this._parseDeclaredTypeSpec(id.value));
       this.sharedVars.add(id.value);
-      if (this._matchPunc('(')) this._matchPunc(')');
       if (this._matchKw('AS')) {
         // Skip the type name (it may be several words, e.g. _UNSIGNED LONG).
         while (
@@ -325,6 +513,15 @@ _parseStatement() {
         }
       }
     } while (this._matchPunc(','));
+  },
+
+  /** SHARED names a variable that the module itself has not used so far. */
+  _declareForModule(name, typeSpec) {
+    this._requireDeclared(name);
+    this.scopes[0].add(name);
+    const metadata = this._getTypeMetadata(typeSpec, false);
+    if (metadata) this.scopeMetadata[0].set(name, metadata);
+    this.declarations.push(`var ${this._resolveStorageName(name)} = ${this._getTypeInitializer(typeSpec, false)};`);
   },
 
   /**
@@ -575,7 +772,7 @@ _parseExit() {
     this._consumeOp('=');
     const right = this._parseExpr();
 
-    this._emit(
+    this._emitFieldChange(
       `${target.targetExpr} = _midAssign(${target.targetExpr}, ${start}, ${length}, ${right});`
     );
   },
@@ -816,24 +1013,23 @@ _parseGosub() {
   },
 
 _parseRandomize() {
-    if (!this._isStmtEnd()) {
-      const seed = this._parseExpr();
-      this._emit(`_randomize(${seed});`);
-    } else {
-      this._emit('_randomize();');
-    }
+    // RANDOMIZE [seed] or RANDOMIZE USING seed
+    const isUsing = this._matchKw('USING');
+    const seed = this._isStmtEnd() ? '' : this._parseExpr();
+    if (!seed) this._emit("_randomize((await _inputItems('Random-number seed (-32768 to 32767)? ', ['i16']))[0]);");
+    else this._emit(`_randomize(${seed}${isUsing ? ', true' : ''});`);
   },
 
 _parseDelay() {
     // _DELAY seconds
     const seconds = this._parseExpr();
-    this._emit(`await _sleep(${seconds} * 1000);`);
+    this._emit(`await _xWait(${seconds} * 1000);`);
   },
 
 _parseLimit() {
     // _LIMIT fps - Frame rate limiter
     const fps = this._parseExpr();
-    this._emit(`await _runtime.limit?.(${fps});`);
+    this._emit(`await _limit(${fps});`);
   },
 
 _parseFreeImage() {
@@ -925,34 +1121,22 @@ _parseDefSeg() {
   },
 
 _parseCommon() {
-    if (!this._matchKw('SHARED')) {
-      this._recordError('COMMON without SHARED is not supported yet.');
-      return this._skipToEndOfLine();
-    }
-
-    if (this.currentScopeKind !== 'global') {
-      this._recordError(
-        'COMMON SHARED inside SUB/FUNCTION is not supported yet.',
-      );
-      return this._skipToEndOfLine();
-    }
-
-    return this._parseDim({ forceShared: true });
+    // COMMON shares variables with a CHAINed program, or SHARED with the SUBs.
+    return this._parseDim({ forceShared: this._matchKw('SHARED') });
   },
 
 _parseStatic() {
-    if (!this.currentProcedure) {
-      this._recordError('STATIC is only supported inside SUB/FUNCTION.');
-      return this._skipToEndOfLine();
-    }
+    // In the module every variable is static.
+    if (!this.currentProcedure) return this._parseDim();
 
+    const commonType = this._matchKw('AS') ? this._parseTypeSpec('') : null;
     do {
       const id = this._consume(TokenType.IDENTIFIER);
       if (!id) break;
 
       const name = id.value;
       const dimensions = this._parseOptionalDimensions();
-      const typeSpec = this._parseDeclaredTypeSpec(name);
+      const typeSpec = commonType || this._parseDeclaredTypeSpec(name);
       const metadata = this._getTypeMetadata(typeSpec, dimensions.length > 0);
       const storageName = `${this.currentProcedure.staticStore}[${JSON.stringify(name)}]`;
 
@@ -969,22 +1153,6 @@ _parseStatic() {
         `if (!Object.prototype.hasOwnProperty.call(${this.currentProcedure.staticStore}, "${name}")) ${storageName} = ${initializer};`,
       );
     } while (this._matchPunc(','));
-  },
-
-_parseLprint() {
-    // LPRINT - same as PRINT but to printer (emit to console in web)
-    const parts = [];
-    let _addNewline = true;
-    while (!this._isStmtEnd()) {
-      if (this._matchPunc(';')) {
-        if (this._isStmtEnd()) _addNewline = false;
-      } else if (this._matchPunc(',')) {
-        parts.push('"\\t"');
-      } else {
-        parts.push(this._parsePrintItem());
-      }
-    }
-    this._emit(`console.log(_printItems(${parts.join(', ')})); // LPRINT`);
   },
 
 _writeItem(value) {
@@ -1040,13 +1208,18 @@ _parseAlignedStringAssignment(helperName) {
         ? target.metadata.length
         : `String(${target.targetExpr} ?? "").length`;
 
-    this._emit(
+    this._emitFieldChange(
       `${target.targetExpr} = ${this._wrapAssignmentValue(
         target.name,
         `${helperName}(${value}, ${lengthExpr})`,
         target.wrapOptions,
       )};`,
     );
+  },
+
+/** LSET, RSET and MID$ change a variable of FIELD inside the record. */
+_emitFieldChange(code) {
+    this._emit(this.usesFields ? `_fieldsChanged(false); ${code} _fieldsChanged(true);` : code);
   },
 
 _parseOut() {
@@ -1077,7 +1250,13 @@ _parsePoke() {
 
 _parseRun() {
     // RUN [program] - restart or run another program
-    if (!this._isStmtEnd()) {
+    const token = this._peek();
+    const isLabel = token?.type === TokenType.NUMBER ||
+      (token?.type === TokenType.IDENTIFIER && !token.value.endsWith('$') && !this._hasVar(token.value));
+    if (isLabel) {
+      this._advance();
+      this._emit(`throw {type: "RUN", restart: true, label: ${JSON.stringify(String(token.value))}};`);
+    } else if (!this._isStmtEnd()) {
       const prog = this._parseExpr();
       this._emit(`throw {type: "RUN", program: ${prog}};`);
     } else {
@@ -1095,31 +1274,45 @@ _parseChain() {
     this._emit(`throw {type: "CHAIN", program: ${prog}};`);
   },
 
+/** CALL INTERRUPT(number, in, out): interrupt 33h is the mouse driver. */
+_parseInterrupt() {
+    this._advance();
+    this._matchPunc('(');
+    const number = this._parseExpr();
+    this._matchPunc(',');
+    const source = this._parseAssignableTarget({ contextLabel: 'CALL INTERRUPT' });
+    this._matchPunc(',');
+    const target = this._parseAssignableTarget({ contextLabel: 'CALL INTERRUPT' });
+    this._matchPunc(')');
+    this._emit(`_xInterrupt(${number}, ${source.targetExpr}, ${target.targetExpr});`);
+  },
+
+/** Machine code cannot run here: the call is error 73. */
+_parseCallAbsolute() {
+    this._advance();
+    this._recordCompatibilityWarning('CALL ABSOLUTE', 'Machine code cannot run. The call gives error 73.');
+    this._parseHostArguments();
+    this._emit('throw _qbMakeRuntimeError(73, undefined, _currentSourceLine);');
+  },
+
 _parseShell() {
-    // SHELL [command]
+    // SHELL [_DONTWAIT] [_HIDE] [command]
+    let isBackground = false;
+    for (;;) {
+      if (this._matchWord('_DONTWAIT') || this._matchWord('DONTWAIT')) isBackground = true;
+      else if (!this._matchWord('_HIDE') && !this._matchWord('HIDE')) break;
+    }
     if (!this._isStmtEnd()) {
       const cmd = this._parseExpr();
-      this._emit(`await _shell(${cmd});`);
+      this._emit(`await _shell(${cmd}${isBackground ? ', true' : ''});`);
     } else {
       this._emit('await _shell();');
     }
   },
 
 _parseTitle() {
-    // _TITLE text$
     const title = this._parseExpr();
-    this._emit(
-      `if (typeof document !== "undefined") document.title = ${title};`,
-    );
-  },
-
-_parseFullscreen() {
-    // _FULLSCREEN [mode]
-    let mode = '0';
-    if (!this._isStmtEnd()) {
-      mode = this._parseExpr();
-    }
-    this._emit(`_fullscreen(${mode});`);
+    this._emit(`if (typeof document !== "undefined") document.title = ${title}; else _xTitleText = ${title};`);
   },
 
 _parseIcon() {
@@ -1186,14 +1379,6 @@ _parseSndPause() {
     // _SNDPAUSE handle
     const handle = this._parseExpr();
     this._emit(`_runtime.sndpause?.(${handle});`);
-  },
-
-_parseSndBal() {
-    // _SNDBAL handle, balance
-    const handle = this._parseExpr();
-    this._matchPunc(',');
-    const bal = this._parseExpr();
-    this._emit(`_runtime.sndbal?.(${handle}, ${bal});`);
   },
 
 _parseSndSetPos() {
@@ -1300,44 +1485,43 @@ _parseMemFill() {
     const bytes = this._parseExpr();
     this._matchPunc(',');
     const val = this._parseExpr();
-    const spec = this._checkKw('AS') ? `, ${this._parseAsTypeLiteral()}` : '';
-    this._emit(`_memfill(${mem}, ${off}, ${bytes}, ${val}${spec});`);
+    const hasType = this._checkKw('AS') || !this.exprType?.isConst;
+    this._emit(`_memfill(${mem}, ${off}, ${bytes}, ${val}${hasType ? `, ${this._parseAsTypeLiteral()}` : ''});`);
+  },
+
+_parseKeyClear() {
+    this._emit(`_xKeyClear(${this._isStmtEnd() ? '' : this._parseExpr()});`);
   },
 
 _parseClipboard() {
     // _CLIPBOARD = text$
     this._matchOp('=');
     const text = this._parseExpr();
-    this._emit(`await _runtime.clipboard?.(${text});`);
+    this._emit(
+      this.target === 'web' ? `await _runtime.clipboard?.(${text});` : `_xClipboardText = String(${text});`,
+    );
   },
 
 _parseSetAlpha() {
-    // _SETALPHA alpha [, color] [, startColor TO endColor] [, imageHandle]
+    // _SETALPHA alpha [, [startColor TO] color] [, imageHandle]
     const alpha = this._parseExpr();
-    let color = 'undefined',
-      start = 'undefined',
-      end = 'undefined',
-      img = 'undefined';
+    const values = ['undefined', 'undefined', 'undefined', 'undefined'];
     if (this._matchPunc(',')) {
-      if (this._check(TokenType.NUMBER) || this._check(TokenType.IDENTIFIER)) {
-        const first = this._parseExpr();
-        if (this._matchKw('TO')) {
-          start = first;
-          end = this._parseExpr();
-        } else {
-          color = first;
-        }
+      const first = this._parseOptionalExpr();
+      if (this._matchKw('TO')) {
+        values[1] = first;
+        values[2] = this._parseExpr();
+      } else {
+        values[0] = first;
       }
-      if (this._matchPunc(',')) {
-        img = this._parseExpr();
-      }
+      if (this._matchPunc(',')) values[3] = this._parseExpr();
     }
-    this._emit(`_setAlpha(${alpha}, ${color}, ${start}, ${end}, ${img});`);
+    this._emit(`_setAlpha(${[alpha, ...values].join(', ')});`);
   },
 
 _parseClearColor() {
-    // _CLEARCOLOR color [, imageHandle]
-    const color = this._parseExpr();
+    // _CLEARCOLOR {color|_NONE} [, imageHandle]
+    const color = this._matchWord('_NONE') ? '"_NONE"' : this._parseExpr();
     let img = 'undefined';
     if (this._matchPunc(',')) {
       img = this._parseExpr();
@@ -1379,56 +1563,44 @@ _parseError() {
   },
 
 _parseClear() {
-    // CLEAR - clears all variables
-    this._emit('_clear();');
+    while (!this._isStmtEnd()) this._advance(); // the sizes of old memory areas
+    this._emit('await _clear();');
+    this._emit(CLEAR_MARK);
+  },
+
+/** `ON`, `OFF`, `STOP` or `FREE` after TIMER(1), KEY(1) or STRIG(0). */
+_parseEventControl(source) {
+    let id = 'undefined';
+    if (this._matchPunc('(')) {
+      if (!this._checkPunc(')')) id = this._parseExpr();
+      this._matchPunc(')');
+    }
+    const state = ['ON', 'OFF', 'STOP', 'FREE'].find((word) => this._matchKw(word) || this._matchWord(word));
+    if (state) this._emit(`_xEventControl("${source}", ${id}, "${state}");`);
+    return Boolean(state);
   },
 
 _parseKey() {
-    // KEY n, string$ - sets function key string
-    // KEY ON/OFF - shows/hides function key display
-    if (this._matchKw('ON') || this._matchKw('OFF')) {
-      this._recordCompatibilityWarning(
-        'KEY display',
-        'Function-key display state is accepted but not rendered.',
-      );
-      this._emit(`// KEY ${this._prev().value}`);
+    // KEY n, string$; KEY(n) ON; KEY ON, KEY OFF and KEY LIST show the keys
+    if (this._checkPunc('(')) {
+      this._parseEventControl('KEY');
+    } else if (this._matchKw('ON') || this._matchKw('OFF')) {
+      this._emit(`_xShowKeys(${this._prev().value === 'ON'});`);
+    } else if (this._matchWord('LIST')) {
+      this._emit('_xListKeys();');
     } else {
       const keyNum = this._parseExpr();
       this._matchPunc(',');
-      const keyStr = this._parseExpr();
-      this._emit(`_key(${keyNum}, ${keyStr});`);
+      this._emit(`_xSoftKey(${keyNum}, ${this._parseExpr()});`);
     }
   },
 
 _parseStrig() {
-    // STRIG(n) - joystick button status
-    const button = this._parseExpr();
-    this._emit(`_strig(${button});`);
+    this._parseEventControl('STRIG');
   },
 
 _parseTimer() {
-    // TIMER ON/OFF/STOP - timer control
-    // TIMER = seconds - sets timer interval
-    if (this._matchKw('ON') || this._matchKw('OFF') || this._matchKw('STOP')) {
-      this._recordCompatibilityWarning(
-        'TIMER event control',
-        'Timer event scheduling is accepted but not wired to ON TIMER handlers.',
-      );
-      this._emit(`// TIMER ${this._prev().value}`);
-    } else {
-      const seconds = this._parseExpr();
-      this._emit(`_timer = ${seconds};`);
-    }
-  },
-
-_parseFre() {
-    // FRE(string$) or FRE(-1) - returns bytes of memory
-    if (this._isStmtEnd()) {
-      this._emit('_fre(-1);');
-    } else {
-      const expr = this._parseExpr();
-      this._emit(`_fre(${expr});`);
-    }
+    this._parseEventControl('TIMER');
   },
 
 _parseEnviron() {
@@ -1443,7 +1615,7 @@ _parseDate$() {
     // DATE$ = mm-dd-yyyy
     if (this._matchOp('=')) {
       const dateStr = this._parseExpr();
-      this._emit(`_dateset(${dateStr});`);
+      this._emit(`_xSetClock(${dateStr});`);
     } else {
       this._emit('_date$');
     }
@@ -1453,7 +1625,7 @@ _parseTime$() {
     // TIME$ = hh:mm:ss
     if (this._matchOp('=')) {
       const timeStr = this._parseExpr();
-      this._emit(`_timeset(${timeStr});`);
+      this._emit(`_xSetClock(undefined, ${timeStr});`);
     } else {
       this._emit('_time$');
     }
@@ -1489,9 +1661,7 @@ _parseScreenShow() {
   },
 
 _parseShellHide() {
-    // _SHELLHIDE command$
-    const cmd = this._parseExpr();
-    this._emit(`_shellhide(${cmd});`);
+    return this._parseShell();
   },
 
 _parseAcceptFileDrop() {
@@ -1524,7 +1694,7 @@ _parseLoadImage() {
     if (this._matchPunc(',')) {
       mode = this._parseExpr();
     }
-    this._emit(`_loadimage(${filename}, ${mode});`);
+    this._emit(`await _loadimage(${filename}, ${mode});`);
   },
 
 _parseCopyImage() {
@@ -1611,7 +1781,7 @@ _parseKeyHit() {
   },
 
 _parseResize() {
-    // _RESIZE ON/OFF/STRETCH/SMOOTH
+    // _RESIZE ON or OFF, then _STRETCH or _SMOOTH: what happens to the picture.
     let mode = 'ON';
     if (this._matchKw('OFF')) {
       mode = 'OFF';
@@ -1624,6 +1794,7 @@ _parseResize() {
         this._advance();
       }
     }
+    if (this._matchPunc(',')) this._advance();
     this._emit(`_resize(${JSON.stringify(mode)});`);
   },
 

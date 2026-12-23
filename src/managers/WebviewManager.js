@@ -11,6 +11,8 @@
 
 'use strict';
 
+const fs = require('fs/promises');
+const path = require('path');
 const vscode = require('vscode');
 const mitt = /** @type {typeof import('mitt').default} */ (
   /** @type {unknown} */ (require('mitt'))
@@ -24,6 +26,9 @@ const {
 
 /** Chunk size for large code payloads (64 KB) */
 const CHUNK_SIZE = 64 * 1024;
+
+/** Largest file next to the program that _LOADIMAGE and its like can read. */
+const MAX_PROGRAM_FILE_BYTES = 64 * 1024 * 1024;
 
 /**
  * @typedef {'panelOpened' | 'panelClosed' | 'codeExecuted' | 'questComplete' | 'runtimeError' | 'runtimeEvent' | 'transcriptReset'} WebviewEvent
@@ -306,6 +311,8 @@ class WebviewManager {
               kind: 'legacy_output',
               text: message.content,
             }, panel);
+          } else if (message.type === 'read_file') {
+            void WebviewManager._sendProgramFile(message, panel);
           } else if (message.type === 'error') {
             console.error('[QBasic CRT] Runtime error:', message.content);
             void WebviewManager._revealRuntimeError(
@@ -461,6 +468,9 @@ class WebviewManager {
     const crtOutputBufferUri = webview.asWebviewUri(
       vscode.Uri.joinPath(extensionUri, 'src', 'webview', 'crtOutputBuffer.js'),
     );
+    const qbScreenUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(extensionUri, 'src', 'webview', 'qbScreen.js'),
+    );
     const jsUri = webview.asWebviewUri(
       vscode.Uri.joinPath(extensionUri, 'src', 'webview', 'runtime.js'),
     );
@@ -484,14 +494,36 @@ class WebviewManager {
     return WebviewManager._htmlCache
       .replace(
         /<meta\s+http-equiv="Content-Security-Policy"[\s\S]*?>/i,
-        `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource} 'unsafe-inline' 'unsafe-eval'; img-src ${webview.cspSource} data: blob:;">`,
+        `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource} 'unsafe-inline' 'unsafe-eval'; img-src ${webview.cspSource} data: blob:; font-src ${webview.cspSource} data:; media-src ${webview.cspSource} data: blob:;">`,
       )
       .replace(/\{\{cspSource\}\}/g, webview.cspSource)
       .replace('{{cssUri}}', cssUri.toString())
       .replace('{{crtTextUri}}', crtTextUri.toString())
       .replace('{{crtTranscriptUri}}', crtTranscriptUri.toString())
       .replace('{{crtOutputBufferUri}}', crtOutputBufferUri.toString())
+      .replace('{{qbScreenUri}}', qbScreenUri.toString())
       .replace('{{jsUri}}', jsUri.toString());
+  }
+
+  /** Sends a picture, sound, font or text file that lies next to the program. */
+  static async _sendProgramFile({ id, name }, panel) {
+    let data = null;
+    try {
+      const folder = path.dirname(WebviewManager._lastSourcePath || '');
+      const file = path.resolve(folder, String(name));
+      const relative = path.relative(folder, file);
+      const isInside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+      if (WebviewManager._lastSourcePath && isInside) {
+        const [realFolder, realFile] = await Promise.all([fs.realpath(folder), fs.realpath(file)]);
+        const { size } = await fs.stat(realFile);
+        if (realFile.startsWith(realFolder + path.sep) && size <= MAX_PROGRAM_FILE_BYTES) {
+          data = (await fs.readFile(realFile)).toString('base64');
+        }
+      }
+    } catch {
+      // The program finds out that there is no such file.
+    }
+    await panel.webview.postMessage({ type: 'file_data', id, data });
   }
 
   static async _revealRuntimeError(message, line) {

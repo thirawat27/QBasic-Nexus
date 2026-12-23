@@ -2,9 +2,9 @@
 'use strict';
 module.exports = {
 _parseSleep() {
-    let sec = '1';
-    if (!this._isStmtEnd()) sec = this._parseExpr();
-    this._emit(`await _sleep(${sec} * 1000);`);
+    // Without a time, or with 0, SLEEP waits for a key.
+    const ms = this._isStmtEnd() ? 'Infinity' : `(_qbNumber(${this._parseExpr()}) * 1000 || Infinity)`;
+    this._emit(`await _xWait(${ms}, true);`);
   },
 
 _parseSound() {
@@ -15,7 +15,8 @@ _parseSound() {
   },
 
 _parsePlay() {
-    // PLAY "MML string"
+    // PLAY ON, OFF or STOP belongs to ON PLAY; the rest is PLAY "MML string".
+    if (this._matchKw('ON') || this._matchKw('OFF') || this._matchKw('STOP')) return;
     const commands = this._parseExpr();
     this._emit(`await _play(${commands});`);
   },

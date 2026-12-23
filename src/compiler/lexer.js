@@ -13,7 +13,7 @@
 
 'use strict';
 
-const { TokenType, KEYWORDS } = require('./constants');
+const { TokenType, KEYWORDS, INCLUDE_START, INCLUDE_END } = require('./constants');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Pre-compiled character-level helpers (used in fallback only)
@@ -45,7 +45,7 @@ function normalise(source) {
 //   6 STRING   7 IDENT   8 OPERATOR   9 PUNCTUATION   10 UNKNOWN
 // ─────────────────────────────────────────────────────────────────────────────
 const SCAN_RE =
-  /([ \t]+)|(\r?\n)|((?:'|(?:[Rr][Ee][Mm](?=[ \t\n]|$)))[^\n]*)|(&(?:[Hh][0-9A-Fa-f]+|[Oo][0-7]+|[Bb][01]+)(?:~?(?:&&|%%|&|%))?)|((?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?(?:##|~?(?:&&|%%|&|%)|[#!])?)|("(?:[^"\n]|"")*"?)|([A-Za-z_][A-Za-z0-9_]*(?:~?(?:&&|%%|&|%)|##|[$!#])?)|(<=|>=|<>|[+\-*/^=<>\\])|([(),;:#.])|([^\s])/y;
+  /([ \t]+)|(\r?\n)|((?:'|(?:[Rr][Ee][Mm](?=[ \t\n]|$)))[^\n]*)|(&(?:[Hh][0-9A-Fa-f]+|[Oo][0-7]+|[Bb][01]+)(?:~?(?:&&|%%|&|%))?)|((?:\d+(?:\.\d*)?|\.\d+)(?:[dDeEfF][+-]?\d+)?(?:##|~?(?:&&|%%|&|%|`\d*)|[#!])?)|("(?:[^"\n]|"")*"?)|([A-Za-z_][A-Za-z0-9_]*(?:~?(?:&&|%%|&|%|`\d*)|##|[$!#])?)|([<>][ \t]*=|=[ \t]*[<>]|<[ \t]*>|>[ \t]*<|[+\-*/^=<>\\])|([(),;:#.])|([^\s])/y;
 
 // One DATA item: a quoted text, or everything up to a comma, colon or comment.
 const DATA_ITEM_RE = /([ \t]*)("[^"\n]*"?|[^,:'\r\n]*?)[ \t]*(?=[,:'\r\n]|$|(?<=")[^\n])/y;
@@ -64,13 +64,17 @@ function signedByLength(digits, radix, raw) {
 
 /** The value of a DATA_NUMBER_RE match, as JavaScript writes it. */
 function dataNumber(match) {
-  const [, base, digits, mantissa, exponent] = match;
-  if (base) return String(parseInt(digits, { H: 16, O: 8, B: 2 }[base.toUpperCase()]) || 0);
+  const [, base, , mantissa, exponent] = match;
+  if (base) return match[0].toUpperCase(); // READ has to know what variable it is for
   return exponent ? `${mantissa}e${exponent}` : mantissa;
 }
 
+// `=<` is `<=`, and there may be a space inside.
+const COMPARISONS = { '<=': '<=', '=<': '<=', '>=': '>=', '=>': '>=', '<>': '<>', '><': '<>' };
+
 // Word right after a line-leading `$` (metacommand name).
 const METACOMMAND_RE = /([A-Za-z][A-Za-z0-9_]*)/y;
+const LINE_REST_RE = /[ \t]*\r?(?=\n|$)/y;
 const PRECOMPILER_WORDS = new Set(['IF', 'ELSEIF', 'ELSE', 'END', 'LET']);
 
 // Scanner-rule identifiers (match SCAN_RE group order).
@@ -164,6 +168,7 @@ const TokenPool = {
       t.value = value;
       t.line = line;
       t.col = col;
+      t.isQuoted = false;
       return t;
     }
     return new Token(type, value, line, col);
@@ -213,6 +218,8 @@ class Lexer {
     let pos = 0;
     let line = 1;
     let col = 1;
+    let includeDepth = 0;
+    let hasPrefix = true;
 
     while (pos < srcLength) {
       SCAN_RE.lastIndex = pos;
@@ -234,7 +241,7 @@ class Lexer {
 
       // Advance position bookkeeping before emitting.
       if (rule === RULE_NEWLINE) {
-        line++;
+        if (includeDepth === 0) line++;
         col = 1;
       } else {
         col += raw.length;
@@ -257,6 +264,15 @@ class Lexer {
           ) {
             METACOMMAND_RE.lastIndex = pos;
             const meta = METACOMMAND_RE.exec(src);
+            const word = meta?.[1].toUpperCase();
+            if (word === 'NOPREFIX') hasPrefix = false;
+            // The parser reads this one: _ASSERT works only after it.
+            if (word === 'ASSERTS') {
+              tokens[count++] = TokenPool.acquire(TokenType.KEYWORD, '$ASSERTS', startLine, startCol);
+            }
+            if (word === 'CONSOLE' && /^CONSOLE\s*:\s*ONLY/i.test(src.slice(pos, pos + 40))) {
+              tokens[count++] = TokenPool.acquire(TokenType.KEYWORD, '$CONSOLE:ONLY', startLine, startCol);
+            }
             if (meta && !PRECOMPILER_WORDS.has(meta[1].toUpperCase())) {
               const lineEnd = src.indexOf('\n', pos);
               const end = lineEnd === -1 ? srcLength : lineEnd;
@@ -264,12 +280,19 @@ class Lexer {
               pos = end;
             }
           }
-          continue;
+          if (raw !== '?') continue;
+          // `?` is short for PRINT.
+          type = TokenType.KEYWORD;
+          value = 'PRINT';
+          break;
         }
 
-        case RULE_WS:
         case RULE_COMMENT:
-          // Silently skip whitespace and comments.
+          if (raw.startsWith(INCLUDE_START)) includeDepth++;
+          else if (raw.startsWith(INCLUDE_END)) includeDepth--;
+          continue;
+
+        case RULE_WS:
           continue;
 
         case RULE_NEWLINE:
@@ -301,6 +324,30 @@ class Lexer {
           break;
 
         case RULE_IDENT: {
+          if (raw === '_') {
+            // `_` at the end of a line: the statement goes on in the next one.
+            LINE_REST_RE.lastIndex = pos;
+            if (LINE_REST_RE.exec(src) !== null) {
+              pos = LINE_REST_RE.lastIndex + 1;
+              if (includeDepth === 0) line++;
+              col = 1;
+              continue;
+            }
+          }
+          if (raw.length === 5 && raw.toUpperCase() === 'ENDIF') {
+            tokens[count++] = TokenPool.acquire(TokenType.KEYWORD, 'END', startLine, startCol);
+            type = TokenType.KEYWORD;
+            value = 'IF';
+            break;
+          }
+          if (!hasPrefix && !KEYWORDS.has(raw.toUpperCase())) {
+            const prefixed = `_${raw.toUpperCase()}`;
+            if (KEYWORDS.has(prefixed) && tokens[count - 1]?.value !== '.') {
+              type = TokenType.KEYWORD;
+              value = prefixed;
+              break;
+            }
+          }
           // Flyweight: uppercase keywords are interned in KEYWORDS Set
           const classified = classifyIdentifier(raw);
           type = classified.keyword
@@ -312,7 +359,7 @@ class Lexer {
 
         case RULE_OPERATOR:
           type = TokenType.OPERATOR;
-          value = raw;
+          value = raw.length > 1 ? COMPARISONS[raw.replace(/[ \t]+/, '')] : raw;
           break;
 
         case RULE_PUNCTUATION:
@@ -345,6 +392,7 @@ class Lexer {
               line,
               itemCol,
             );
+          tokens[count - 1].isQuoted = text.startsWith('"');
           pos += item[0].length;
           col += item[0].length;
           if (src[pos] !== ',') break;

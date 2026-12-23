@@ -28,21 +28,37 @@ const TYPE_NAMES = {
 
 const INTEGER_BITS = { i8: 8, u8: 8, i16: 16, u16: 16, i32: 32, u32: 32, i64: 64, u64: 64 };
 
+const DOUBLE_MATH = [
+  '_ACOS', '_ASIN', '_ACOSH', '_ASINH', '_ATANH', '_ATAN2', '_HYPOT', '_COSH', '_SINH', '_TANH', '_SEC', '_CSC',
+  '_COT', '_SECH', '_CSCH', '_COTH', '_ARCSEC', '_ARCCSC', '_ARCCOT', '_D2R', '_R2D', '_D2G', '_G2D', '_R2G', '_G2R',
+];
+
 /** Functions with a result of one type, whatever their argument is. */
 const RESULT_TYPES = {
-  i16: ['CINT', 'CVI', '_CVI'],
+  i16: ['CINT', 'CVI', '_CVI', 'STRIG', 'STICK'],
   i32: [
     'LEN', 'ASC', 'INSTR', '_INSTRREV', 'LBOUND', 'UBOUND', 'CLNG', 'CSRLIN', 'POS', 'EOF', 'LOF',
     'LOC', 'SEEK', 'FREEFILE', 'ERR', 'ERL', 'SGN', 'CVL', '_CVL', '_WIDTH', '_HEIGHT', '_RED',
     '_GREEN', '_BLUE', '_ALPHA', '_RED32', '_GREEN32', '_BLUE32', '_ALPHA32', '_KEYHIT', '_KEYDOWN',
     '_MOUSEX', '_MOUSEY', '_MOUSEBUTTON', '_MOUSEINPUT', '_MOUSEWHEEL', 'TRUE', 'FALSE',
     '_FILEEXISTS', '_DIREXISTS', '_MEMEXISTS', '_YEAR', '_MONTH', '_DAY', '_HOUR', '_MINUTE',
-    '_SECOND', '_WEEKDAY',
+    '_SECOND', '_WEEKDAY', 'LPOS', 'POINT', 'SCREEN', 'PEEK', 'VARPTR', 'VARSEG', 'SADD', 'SHELL',
+    '_SHELLHIDE', '_COMMANDCOUNT', '_ERRORLINE', '_INCLERRORLINE', '_FREETIMER', '_STRCMP', '_STRICMP',
+    '_READBIT', '_MESSAGEBOX', '_GETATTR', '_PIXELSIZE', '_DEST', '_SOURCE', '_DISPLAY', '_FONT', '_FONTWIDTH',
+    '_FONTHEIGHT', '_PRINTWIDTH', '_NEWIMAGE', '_LOADIMAGE', '_COPYIMAGE', '_SNDOPEN', '_CLEARCOLOR', '_BLEND',
+    '_PRINTMODE', '_MAPUNICODE', '_UPRINTWIDTH', '_UFONTHEIGHT', '_ULINESPACING', '_UCHARPOS', '_STATUSCODE',
+    '_LOGMINLEVEL', '_DESKTOPWIDTH', '_DESKTOPHEIGHT', '_SCREENEXISTS', '_LOADFONT', '_SNDCOPY', '_SNDNEW',
   ],
-  u32: ['_RGB', '_RGBA', '_RGB32', '_RGBA32'],
-  i64: ['_SHL', '_SHR', '_ROUND'],
-  f32: ['RND', 'CSNG', 'TIMER', 'CVS', '_CVS'],
-  f64: ['CDBL', '_PI', 'CVD', '_CVD'],
+  u32: [
+    '_RGB', '_RGBA', '_RGB32', '_RGBA32', '_HSB32', '_HSBA32', '_ADLER32', '_CRC32', '_DEFAULTCOLOR',
+    '_BACKGROUNDCOLOR', '_PALETTECOLOR', '_COLORCHOOSERDIALOG',
+  ],
+  i64: ['_SHL', '_SHR', '_ROUND', '_FILELEN', '_OFFSET', '_SETBIT', '_RESETBIT', '_TOGGLEBIT'],
+  f32: ['RND', 'CSNG', 'CVS', '_CVS', 'CVSMBF'],
+  f64: [
+    'CDBL', '_PI', 'CVD', '_CVD', 'CVDMBF', '_UPTIME', '_HUE32', '_SATURATION32', '_BRIGHTNESS32',
+    ...DOUBLE_MATH,
+  ],
   fx: ['VAL'],
 };
 const RESULT_TYPE_BY_NAME = new Map(
@@ -55,6 +71,8 @@ const RESULT_TYPE_BY_NAME = new Map(
 const SAME_TYPE = new Set(['ABS', 'INT', 'FIX', '_CEIL']);
 /** The result is SINGLE for small arguments and DOUBLE for the others. */
 const FLOAT_RESULT = new Set(['SQR', 'SIN', 'COS', 'TAN', 'ATN', 'EXP', 'LOG']);
+/** The arguments of these say the type, see _parseTypedConversion. */
+const TYPED_FUNCS = new Set(['_MEMGET', '_CV', '_CAST', '_IIF']);
 /** These take a 64-bit integer as it is. */
 const TAKES_INTEGER64 = new Set([
   'STR$', 'HEX$', 'OCT$', 'ABS', 'INT', 'FIX', 'SGN', 'CLNG', 'CINT', 'CSNG', 'CDBL', '_SHL', '_SHR',
@@ -75,15 +93,28 @@ module.exports = {
 
   _typeOfMetadata(metadata) {
     if (metadata?.kind === 'string' || metadata?.kind === 'fixedString') return this._numberType('str');
-    return metadata?.kind === 'scalar' ? this._numberType(TYPE_NAMES[metadata.typeName]) : null;
+    if (metadata?.kind !== 'scalar') return null;
+    const bits = /^(UNSIGNED )?BIT (\d+)$/.exec(metadata.typeName);
+    if (!bits) return this._numberType(TYPE_NAMES[metadata.typeName]);
+    const size = [8, 16, 32, 64].find((width) => width >= Number(bits[2]));
+    return this._numberType(`${bits[1] ? 'u' : 'i'}${size}`);
   },
 
   /** `5`, `5&`, `.5`, `1E3`, `1D3`: how QB64 types a number in the source. */
   _parseNumberLiteral(text) {
-    const [, digits, suffix] = /^(.*?)([~%&!#]*)$/.exec(text);
-    const number = Number(digits.replace(/d/i, 'e'));
+    const [, digits, suffix] = /^(.*?)((?:[~%&!#]|`\d*)*)$/.exec(text);
+    const number = Number(digits.replace(/[df]/i, 'e'));
+    const sized = { '%': 16, '%%': 8, '&': 32, '&&': 64 }[suffix.replace('~', '')];
+    if (sized && /^\d+$/.test(digits)) {
+      // `40000%` is -25536: the symbol says how many bits there are.
+      const isUnsigned = suffix.startsWith('~');
+      const value = BigInt[isUnsigned ? 'asUintN' : 'asIntN'](sized, BigInt(digits));
+      this.exprType = this._numberType(`${isUnsigned ? 'u' : 'i'}${sized}`, true);
+      const isSafe = Number.isSafeInteger(Number(value));
+      return isSafe ? (value < 0n ? `(${value})` : String(value)) : value < 0n ? `(${value}n)` : `${value}n`;
+    }
     if (suffix === '!') this.exprType = this._numberType('f32', true);
-    else if (suffix.startsWith('#') || /d/i.test(digits)) this.exprType = this._numberType('f64', true);
+    else if (suffix.startsWith('#') || /[df]/i.test(digits)) this.exprType = this._numberType('f64', true);
     else if (/e/i.test(digits)) this.exprType = this._numberType('f32', true);
     else if (digits.includes('.')) {
       const significant = digits.replace('.', '').replace(/^0+/, '');
@@ -94,7 +125,7 @@ module.exports = {
       this.exprType = this._numberType(isLong64 ? 'i64' : isLong ? 'i32' : 'i16', true);
       if (!Number.isSafeInteger(number)) {
         if (BigInt(digits) > 0x7FFFFFFFFFFFFFFFn) this.exprType = this._numberType('u64', true);
-        return `${digits}n`;
+        return number < 0 ? `(${digits}n)` : `${digits}n`;
       }
     }
     return number < 0 ? `(${number})` : String(number);
@@ -107,23 +138,29 @@ module.exports = {
     const isCall = this.tokens[start + 1]?.value === '(';
     if (this._hasVar(name) && !(isCall && this._isCurrentFunctionName(name))) {
       if (this._isConst(name)) return this.constTypes.get(this._resolveStorageName(name)) || null;
-      const members = [];
-      for (let index = this.pos - 1; index > start && this.tokens[index - 1].value === '.'; index -= 2) {
-        members.unshift(this.tokens[index].value);
-      }
+      const members = this._membersBetween(start + 1, this.pos);
       const metadata = this._getVarMetadata(name);
-      if (!metadata) return members.length ? null : this._typeOfMetadata(this._defaultMetadataForName(name));
+      if (!metadata) {
+        const type = members.length ? null : this._typeOfMetadata(this._defaultMetadataForName(name));
+        return type && { ...type, isVariable: true };
+      }
       if (metadata.typeName === '_MEM' && members.length === 1) return this._numberType('i64');
-      return this._typeOfMetadata(this._getTargetMetadata(name, { arrayElement: isCall, members }));
+      const type = this._typeOfMetadata(this._getTargetMetadata(name, { arrayElement: isCall, members }));
+      return type && { ...type, isVariable: true };
     }
     if (this.functionNames.has(name)) return this._typeOfMetadata(this._defaultMetadataForName(name));
 
     const upper = String(name).toUpperCase();
     if (upper.endsWith('$') || upper === 'SPC' || upper === 'TAB') return this._numberType('str');
     if (RESULT_TYPE_BY_NAME.has(upper)) return this._numberType(RESULT_TYPE_BY_NAME.get(upper));
-    if (upper === '_MEMGET') return this.memGetType;
+    if (TYPED_FUNCS.has(upper)) return this.typedResult;
+    if (upper === 'TIMER') return this._numberType(isCall ? 'f64' : 'f32');
     const argument = argumentTypes?.[0];
     if (!this._isNumberType(argument)) return null;
+    if (upper === '_MIN' || upper === '_MAX' || upper === '_CLAMP') {
+      return argumentTypes.reduce((left, right) => this._binaryType(left, right, '+'));
+    }
+    if (upper === '_ROL' || upper === '_ROR') return this._numberType(argument.name.replace(/^[if]/, 'u'));
     if (SAME_TYPE.has(upper)) return this._numberType(argument.name);
     // Rounded where it is printed or stored, not inside a longer expression.
     if (FLOAT_RESULT.has(upper)) return { ...this._numberType(this._floatTypeOf(argument.name)), isWide: true };
@@ -149,9 +186,16 @@ module.exports = {
         : arg,
     );
     if (upper === 'STR$') return this._numberText(values[0], type, '_qbStr');
-    if (upper === 'HEX$' && type && INTEGER_BITS[type.name] === 32) {
-      return `${fnName}(${values[0]}, 32)`;
+    if (/^(HEX|OCT|_?BIN)\$$/.test(upper)) {
+      // A negative number fills its type; what an operator made has no size of its own.
+      const bits = type?.isResult || (type?.name === 'i64' && !type.isVariable) ? 0 : INTEGER_BITS[type?.name] || 32;
+      return `${fnName}(${values[0]}, ${bits})`;
     }
+    if (upper === '_TOSTR$') return `_xToStr(${[values[0], `"${type?.name || 'f64'}"`, ...values.slice(1)].join(', ')})`;
+    if (upper === '_ROL' || upper === '_ROR') {
+      return `_xRotate(${values.join(', ')}, ${INTEGER_BITS[type?.name] || 32}, ${upper === '_ROL'})`;
+    }
+    if (upper === 'EXP') return `${fnName}(${values[0]}, "${this._floatTypeOf(type?.name || 'f64')}")`;
     return `${fnName}(${values.join(', ')})`;
   },
 
@@ -166,6 +210,70 @@ module.exports = {
     if (type?.name === 'f32' && (type.isConst || type.isWide)) return `Math.fround(${value})`;
     if (type?.name === 'f64') return `_qbUsing(${value}, "D")`;
     return type?.name === 'fx' ? `_qbUsing(${value}, "F")` : value;
+  },
+
+  /** `_CV(LONG, a$)`, `_MK$(LONG, n)` and `_CAST(LONG, n)`. */
+  _parseTypedConversion(upper) {
+    // The older form gives the name of the type as text: _CV("LONG", a$).
+    const isText = this._check(TokenType.STRING);
+    const spec = isText ? null : this._parseTypeSpec('');
+    if (isText) {
+      const args = [this._parseExpr()];
+      while (this._matchPunc(',')) args.push(this._parseExpr());
+      this._matchPunc(')');
+      this.typedResult = upper === '_CV' ? this._numberType('f64') : null;
+      return `${upper === '_CV' ? '_cv' : '_mk$'}(${args.join(', ')})`;
+    }
+    this._matchPunc(',');
+    const value = this._parseExpr();
+    const isNumber = this._isNumberType(this.exprType);
+    this._matchPunc(')');
+    const literal = this._typeSpecToRuntimeLiteral(spec);
+    this.typedResult = this._typeOfMetadata(this._getTypeMetadata(spec));
+    if (upper === '_CV') return `_xCv(${literal}, ${value})`;
+    if (upper === '_CAST') return `_coerceTypedValue(${literal}, ${value})`;
+    return `_serializeTypedValue(${isNumber ? `_coerceTypedValue(${literal}, ${value})` : value}, ${literal})`;
+  },
+
+  /** `_IIF(test, a, b)`: only the value that is asked for is worked out. */
+  _parseIif() {
+    const test = this._parseExpr();
+    this._matchPunc(',');
+    const left = this._parseExpr();
+    const leftType = this.exprType;
+    this._matchPunc(',');
+    const right = this._parseExpr();
+    this.typedResult = this._binaryType(leftType, this.exprType, '+');
+    this._matchPunc(')');
+    return `(_qbCond(${test}) ? ${left} : ${right})`;
+  },
+
+  /** VARSEG, VARPTR, SADD, VARPTR$ and _OFFSET of a variable. */
+  _parseVariableAddress(upper) {
+    const start = this.pos;
+    const name = this._peek()?.value;
+    if (upper === 'VARPTR$') {
+      const value = this._parseExpr();
+      this._matchPunc(')');
+      return `_xPointer(() => ${value})`;
+    }
+    if (upper === '_OFFSET' && this._typeOfVariableAt(start) === 'string') {
+      const target = this._parseAssignableTarget({ contextLabel: '_OFFSET' });
+      this._matchPunc(')');
+      return `_xTextOffset(${JSON.stringify(target.targetExpr)}, () => ${target.targetExpr}, (_v) => { ${target.targetExpr} = _v; })`;
+    }
+    const element = this._parseMemArgument('_MEM');
+    if (!element) return null;
+    const storageName = this._resolveStorageName(name);
+    const metadata = this._getVarMetadata(name);
+    const isElement = metadata?.kind === 'array' && this.tokens[start + 2]?.value !== ')';
+    const whole =
+      metadata?.kind === 'array'
+        ? `_memArray(() => ${storageName}, ${this._metadataToRuntimeLiteral(metadata.element)})`
+        : element;
+    const key = JSON.stringify(storageName);
+    if (upper === 'VARSEG') return `_xVarseg(${key}, () => ${whole})`;
+    return `${upper === '_OFFSET' ? '_xOffset' : '_xVarptr'}(${key}, () => ${whole}${isElement ? `, ${element}` : ''})`;
   },
 
   _binaryType(left, right, op) {
@@ -191,7 +299,7 @@ module.exports = {
     // As in C: at least 32 bits, and unsigned wins at the same size.
     const bits = Math.max(32, INTEGER_BITS[a], INTEGER_BITS[b]);
     const isUnsigned = [a, b].some((type) => type === `u${bits}`);
-    return this._numberType(`${isUnsigned ? 'u' : 'i'}${bits}`, isConst);
+    return { ...this._numberType(`${isUnsigned ? 'u' : 'i'}${bits}`, isConst), isResult: true };
   },
 
   /** Rounds or wraps the result of an operation to its type. */
@@ -213,6 +321,15 @@ module.exports = {
   _negate(code, type) {
     if (type?.name === 'u32') return `(-${code} >>> 0)`;
     return `(-${code})`;
+  },
+
+  /** `-1~&` and `-32768%`: the sign belongs to the number, which then wraps. */
+  _negateLiteral(code, type) {
+    const bits = INTEGER_BITS[type.name];
+    if (!bits) return `(-${code})`;
+    const value = -BigInt(code.replace(/[()n]/g, ''));
+    const wrapped = type.name.startsWith('u') ? BigInt.asUintN(bits, value) : BigInt.asIntN(bits, value);
+    return Number.isSafeInteger(Number(wrapped)) ? `(${wrapped})` : `(${wrapped}n)`;
   },
 
   /** Both sides of a comparison in the type that QB64 compares them in. */
@@ -238,29 +355,31 @@ module.exports = {
     return [left, right];
   },
 
+  /** The kind of a plain variable that stands alone before the closing bracket. */
+  _typeOfVariableAt(index) {
+    const name = this.tokens[index]?.value;
+    if (this.tokens[index + 1]?.value !== ')' || !this._hasVar(name) || this._isConst(name)) return null;
+    return (this._getVarMetadata(name) || this._defaultMetadataForName(name))?.kind;
+  },
+
   /** `_MEM(name)`, `_MEM(list())` or `_MEM(list(2))`: the variable itself. */
-  _parseMemArgument() {
+  _parseMemArgument(upper) {
     const start = this.pos;
+    if (upper === '_MEM' && this._isOffsetAndSize()) {
+      const offset = this._parseExpr();
+      this._matchPunc(',');
+      const size = this._parseExpr();
+      this._matchPunc(')');
+      return `_xMemAt(${offset}, ${size})`;
+    }
     const token = this._peek();
     if (token?.type !== TokenType.IDENTIFIER || !this._hasVar(token.value) || this._isConst(token.value)) return null;
-    const storageName = this._resolveStorageName(token.value);
     const metadata = this._getVarMetadata(token.value) || this._defaultMetadataForName(token.value);
     if (metadata?.typeName === '_MEM') return null;
 
     if (metadata?.kind === 'array') {
-      this._advance();
-      const indices = [];
-      if (this._matchPunc('(') && !this._matchPunc(')')) {
-        do {
-          indices.push(this._parseExpr());
-        } while (this._matchPunc(','));
-        this._matchPunc(')');
-      }
-      if (this._peek()?.value === ')') {
-        this._matchPunc(')');
-        const spec = this._metadataToRuntimeLiteral(metadata.element);
-        return `_memArray(${[`() => ${storageName}`, spec, ...indices].join(', ')})`;
-      }
+      const memory = this._parseArrayMemory(metadata);
+      if (this._matchPunc(')')) return upper === '_MEMELEMENT' ? `_memElement(${memory})` : memory;
       this.pos = start;
     }
 
@@ -274,5 +393,33 @@ module.exports = {
     this._matchPunc(')');
     const spec = this._metadataToRuntimeLiteral(target.metadata);
     return `_memVariable(() => ${target.targetExpr}, (_v) => { ${target.targetExpr} = _v; }, ${spec})`;
+  },
+
+  /** `_MEM(offset, size)`: a comma outside of the inner brackets. */
+  _isOffsetAndSize() {
+    let depth = 0;
+    for (let index = this.pos; index < this.tokens.length; index++) {
+      const { value, type } = this.tokens[index];
+      if (type === TokenType.NEWLINE || type === TokenType.EOF) return false;
+      if (type !== TokenType.PUNCTUATION) continue;
+      if (value === '(') depth++;
+      else if (value === ')' && depth-- === 0) return false;
+      else if (value === ',' && depth === 0) return true;
+    }
+    return false;
+  },
+
+  /** `list`, `list()` or `list(2)`: the memory from that element to the end. */
+  _parseArrayMemory(metadata) {
+    const storageName = this._resolveStorageName(this._advance().value);
+    const indices = [];
+    if (this._matchPunc('(') && !this._matchPunc(')')) {
+      do {
+        indices.push(this._parseExpr());
+      } while (this._matchPunc(','));
+      this._matchPunc(')');
+    }
+    const spec = this._metadataToRuntimeLiteral(metadata.element);
+    return `_memArray(${[`() => ${storageName}`, spec, ...indices].join(', ')})`;
   },
 };

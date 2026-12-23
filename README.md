@@ -1051,7 +1051,7 @@ KILL "data.txt"
 **Limitations**
 
 - 10MB total storage limit (shared across all files)
-- Files exist in an isolated virtual disk (cannot directly interact with host OS files in Web Runtime)
+- Files exist in an isolated virtual disk. Files next to your program can be read, but never changed
 - No cross-origin networking capabilities
 - No file attributes (`GETATTR`, `SETATTR`)
 - Files are not accessible outside the CRT viewer natively without exporting
@@ -1194,42 +1194,41 @@ Recent compatibility work also added real helper/runtime routing for `PRINT USIN
 | **SUB/FUNCTION** | ✅ 100%       | `SUB`, `FUNCTION`, `CALL`, `SHARED`, `COMMON SHARED`, `STATIC`, param passing                       |
 | **Data Types**   | ✅ 95%        | `INTEGER`, `LONG`, `SINGLE`, `DOUBLE`, `STRING`, `TYPE`, nested `TYPE`s                             |
 
+The built-in transpiler is compared with the real QB64 2.1: `test/fixtures/qb64-results.txt` holds programs together with what QB64 printed for them, and every release has to print the same.
+
 **Known Limitations**
+
+These need the real compiler. Use **Compile & Run** with QB64 or QB64-PE for them.
 
 **Graphics**
 
-- Only SCREEN 13 (320x200, 256 colors) is fully supported in CRT viewer
-- SCREEN 0 (text mode) is supported
-- Other SCREEN modes (1, 2, 7-12) have limited or no support
-- `_NEWIMAGE` and `_DISPLAY` work with limitations
+- All `SCREEN` modes, `_NEWIMAGE` images, pages and palettes work. OpenGL (`_GL` commands and `SUB _GL`) does not
+- `_SCREENIMAGE` cannot take a picture of the desktop
 
 **File I/O**
 
-- Isolated from the host physical file system (uses Sandboxed Virtual File System)
-- `OPEN ... FOR RANDOM/BINARY` supports structured records but still runs over virtual storage
-- No hardware file flags or low-level file security properties
-- 10MB total storage limit in web runtime
+- The Retro CRT keeps files in a virtual file system of at most 10 MB. It can read, but not change, the files next to your program
+- Programs cannot reach files outside that folder in the Retro CRT
 
 **Sound**
 
-- `PLAY` command fully supported
-- `SOUND` command fully supported
-- Multiple runtime helpers now exist for `_SNDPLAYFILE`, `_SNDSTOP`, `_SNDVOL`, `_SNDPAUSE`, `_SNDBAL`, `_SNDSETPOS`, `_SNDGETPOS`, `_SNDLEN`, and `_SNDPLAYING`
-- Full QB64 file-audio parity is still not guaranteed for every browser/runtime edge case
+- `PLAY`, `SOUND`, `_WAVE`, `_SNDRAW` and the `_SND*` commands work in the Retro CRT. The terminal plays no notes of `PLAY`
+- Which sound files can be opened depends on the browser inside VS Code
 
 **Hardware & Memory Access**
 
-- No physical serial/parallel port mapping to the local OS natively. `OUT` and `INP` connect to dummy endpoints.
-- **Emulated Memory Block**: Legacy hardware interactions (`PEEK`, `POKE`) and segment addresses (`DEF SEG`) read from and write to a safe, entirely emulated virtual RAM block. Use legacy memory copying (`_MEMCOPY`, `_MEMFILL`) safely without jeopardizing host security.
-- No inline assembly execution.
-- No raw USB device access.
+- `PEEK`, `POKE` and `DEF SEG` use an emulated memory. The video memory at `&HA000` and `&HB800` shows on the screen
+- `INP`, `OUT` and `WAIT` know the keyboard, the palette and the vertical retrace. Other ports do nothing
+- Machine code (`CALL ABSOLUTE`), serial ports, printers and `IOCTL` are not available
 
-**Advanced QB64 Features**
+**Other**
 
-- Limited OpenGL support
-- Connection-state/network helpers are partially emulated, but full `_OPENCLIENT` / `_OPENHOST` socket behavior is not available
-- Clipboard write paths are available internally, but broad host clipboard parity is still limited
-- `_MEM*` coverage is much broader, though not every QB64 low-level memory object behavior is fully replicated yet
+- `_OPENCLIENT`, `_OPENHOST` and `_OPENCONNECTION` do not open real connections
+- `DECLARE LIBRARY` cannot call C libraries
+- `RUN` and `CHAIN` of another program file are not available
+- `_FLOAT` has the precision of a `DOUBLE`
+- Text in the source is Unicode, so a letter such as `ก` counts as one character, not as its UTF-8 bytes
+- Fonts opened with `_LOADFONT` have no effect when a program runs in the terminal
 
 **Full Compatibility List**
 

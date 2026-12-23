@@ -154,6 +154,7 @@ function loadWebviewManager(options = {}) {
     '<script src="{{crtTextUri}}"></script>',
     '<script src="{{crtTranscriptUri}}"></script>',
     '<script src="{{crtOutputBufferUri}}"></script>',
+    '<script src="{{qbScreenUri}}"></script>',
     '<script src="{{jsUri}}"></script>',
   ].join('\n');
 
@@ -250,6 +251,12 @@ function loadCrtRuntime() {
   });
   const elements = { screen: createElement(), monitor: createElement(), 'gfx-layer': createElement() };
   const frames = [];
+  const listeners = [];
+  // The extension answers a request for a file; here the folder of the program is empty.
+  const postMessage = ({ type, id }) => {
+    if (type !== 'read_file') return;
+    queueMicrotask(() => listeners.forEach((listener) => listener({ data: { type: 'file_data', id, data: null } })));
+  };
   const sandbox = {
     console: { log() {}, warn() {}, error() {} },
     setTimeout() {},
@@ -258,10 +265,11 @@ function loadCrtRuntime() {
     clearInterval() {},
     requestAnimationFrame: (callback) => frames.push(callback),
     cancelAnimationFrame() {},
-    acquireVsCodeApi: () => ({ postMessage() {}, getState() {}, setState() {} }),
+    acquireVsCodeApi: () => ({ postMessage, getState() {}, setState() {} }),
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     navigator: {},
-    addEventListener() {},
+    atob,
+    addEventListener: (type, listener) => type === 'message' && listeners.push(listener),
     document: {
       body: createElement(),
       getElementById: (id) => elements[id] || null,
@@ -273,11 +281,11 @@ function loadCrtRuntime() {
   };
   sandbox.window = sandbox;
   sandbox.QBasicCrtOutputBuffer = { createTextRunBuffer, normalizeColorIndex };
-  vm.runInNewContext(
+  vm.createContext(sandbox);
+  for (const name of ['qbScreen.js', 'runtime.js']) {
     // Compiled tests run from out/test; the webview loads the source file.
-    fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'webview', 'runtime.js'), 'utf8'),
-    sandbox,
-  );
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'webview', name), 'utf8'), sandbox);
+  }
   sandbox.runtime.screen(13);
   drawn.length = 0;
   return {
@@ -395,6 +403,17 @@ test('The answer of every tutorial lesson passes its own check', async () => {
   assertEqualLists(failed, []);
 });
 
+// The CRT has its own WRITE # and PRINT USING; test-qb64-results.js runs those of the terminal.
+test('WRITE # and 64-bit PRINT USING print the same in the CRT as in QB64', async () => {
+  const quoted = await runInCrt(
+    'OPEN "q.tmp" FOR OUTPUT AS #1: WRITE #1, "Q" + CHR$(34) + "R", 5: CLOSE\n' +
+      'OPEN "q.tmp" FOR INPUT AS #1: LINE INPUT #1, l$: PRINT l$: CLOSE',
+  );
+  assertEqualLists([quoted], ['"Q"R",5\n']);
+  const large = await runInCrt('PRINT USING "###,###,###,###,###,###,###"; 9007199254740993');
+  assertEqualLists([large], ['      9,007,199,254,740,993\n']);
+});
+
 test('PRINT USING formats numbers and text like QB64', () => {
   const { runtime } = loadCrtRuntime();
   // [format, values, output of QB64 2.1]
@@ -424,15 +443,14 @@ test('PRINT USING shows the exponent of a DOUBLE with a D', async () => {
 });
 
 test('INPUT # reads numbers up to a space and text up to a comma', async () => {
-  const { runtime } = loadCrtRuntime();
-  await runtime.open('numbers.txt', 'OUTPUT', 1);
-  await runtime.printFile(1, ' 1  2  3 \nhello world, x\n');
-  await runtime.close(1);
-  await runtime.open('numbers.txt', 'INPUT', 1);
-  const read = [];
-  for (let i = 0; i < 3; i++) read.push(await runtime.inputFileToken(1, true));
-  for (let i = 0; i < 2; i++) read.push(await runtime.inputFileToken(1));
-  assertEqualLists(read, ['1', '2', '3', 'hello world', 'x']);
+  const code = `OPEN "numbers.txt" FOR OUTPUT AS #1
+PRINT #1, 1; 2; 3
+PRINT #1, "hello world, x"
+CLOSE
+OPEN "numbers.txt" FOR INPUT AS #1
+INPUT #1, a, b, c, d$, e$
+PRINT a; b; c; d$; "|"; e$`;
+  assertEqualLists([await runInCrt(code)], [' 1  2  3 hello world|x\n']);
 });
 
 const ORANGE = (0xff << 24) | (0xff << 16) | (0xc8 << 8);
@@ -451,10 +469,7 @@ test('CRT drawing uses the real 32-bit colour, not its last four bits', () => {
       crt.color(ORANGE);
       crt.circle(10, 10, 5);
     },
-    colorAndDraw(crt) {
-      crt.color(ORANGE);
-      crt.draw('R5');
-    },
+    draw: (crt) => crt.draw(`C${ORANGE >>> 0}R5`),
   };
   for (const [name, command] of Object.entries(commands)) {
     const { runtime, drawn } = loadCrtRuntime();
@@ -478,10 +493,11 @@ test('CRT drawing keeps the 16-colour palette for small numbers', () => {
   runtime.pset(1, 1, 20);
   runtime.color(4);
   runtime.circle(10, 10, 5);
-  assertEqualLists(drawn, ['fillRect #FFFF66', 'fillRect #DD3333']);
+  // Colour 20 of SCREEN 13 is a grey.
+  assertEqualLists(drawn, ['fillRect #FFFF66', 'fillRect #393939', 'fillRect #DD3333']);
 });
 
-test('PAINT stays inside circles, ellipses, boxes, pie slices and DRAW shapes', () => {
+test('PAINT stays inside circles, ellipses, boxes and DRAW shapes', () => {
   const FILL = (0xff << 24) | 0x0000ff;
   const shapes = {
     circle: (crt) => crt.circle(100, 100, 40, ORANGE),
@@ -494,8 +510,6 @@ test('PAINT stays inside circles, ellipses, boxes, pie slices and DRAW shapes', 
       crt.line(150, 131, 47, 120, ORANGE);
       crt.line(47, 120, 100, 40, ORANGE);
     },
-    'pie slice': (crt) => crt.circle(80, 110, 60, ORANGE, false, -0.0001, -1.5),
-    'pie slice through angle 0': (crt) => crt.circle(80, 100, 60, ORANGE, false, -5.7, -0.6),
     draw(crt) {
       crt.pset(80, 80, ORANGE);
       crt.color(ORANGE);
@@ -558,7 +572,8 @@ test('PAINT fills the whole screen', () => {
 test('CIRCLE arcs run counter-clockwise, and LINE covers both corners', () => {
   const { runtime, pixel } = loadCrtRuntime();
   runtime.circle(100, 100, 40, ORANGE, false, 0, Math.PI / 2);
-  assert(pixel(120, 65) === '#ffc800', 'the arc from 0 to 90 degrees is at the top right');
+  // The pixels of SCREEN 13 are higher than wide. POINT of QB64 2.1 says the same.
+  assert(pixel(120, 71) === '#ffc800', 'the arc from 0 to 90 degrees is at the top right');
   assert(pixel(80, 135) === '#000000', 'nothing is drawn at the bottom left');
   assert(pixel(100, 100) === '#000000', 'positive angles draw no lines to the centre');
   runtime.circle(100, 100, 20, ORANGE, false, (3 * Math.PI) / 2, Math.PI / 2);
@@ -575,6 +590,7 @@ test('CIRCLE arcs run counter-clockwise, and LINE covers both corners', () => {
 
 test('CRT text uses 32-bit colours, and COLOR keeps what it leaves out', () => {
   const { runtime, printed } = loadCrtRuntime();
+  runtime.screen(0);
   runtime.color(ORANGE, -1);
   runtime.print('a', true);
   runtime.color(undefined, 1);

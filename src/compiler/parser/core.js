@@ -1,6 +1,10 @@
 // Auto-extracted Mixin
 'use strict';
+const { BUILTIN_CONSTANTS } = require('../builtin-constants');
 const { TokenType } = require('../constants');
+const { fileRuntime } = require('./runtime-files');
+/** A parameter that is the variable of the caller; see _collectLiveParams. */
+const LIVE_PARAM_RE = /^_ref_\w+\.v$/;
 const STATEMENT_END_KEYWORDS = new Set(['THEN', 'ELSE', 'ELSEIF']);
 
 // Statements that give a value to the variables they name.
@@ -121,6 +125,20 @@ function isSafeJavaScriptIdentifier(name) {
     SAFE_IDENTIFIER_RE.test(source),
   );
 }
+// Type suffixes of names, and the type words that mean the same.
+const NAME_SUFFIX_RE = /^(.*?)(~?(?:&&|%%|&|%|`\d*)|##|[$!#])$/;
+const SUFFIX_BY_TYPE = {
+  INTEGER: '%', LONG: '&', SINGLE: '!', DOUBLE: '#', STRING: '$', _FLOAT: '##', _BYTE: '%%',
+  _INTEGER64: '&&', _BIT: '`', _OFFSET: '%&',
+  '_UNSIGNED INTEGER': '~%', '_UNSIGNED LONG': '~&', '_UNSIGNED _BYTE': '~%%',
+  '_UNSIGNED _INTEGER64': '~&&', '_UNSIGNED _BIT': '~`', '_UNSIGNED _OFFSET': '~%&',
+};
+// Statements such as ON TIMER(1) GOSUB tick.
+const EVENT_SOURCES = new Set(['TIMER', 'KEY', 'STRIG']);
+const DEF_TYPE_KEYWORDS = {
+  DEFINT: '%', DEFLNG: '&', DEFSNG: '!', DEFDBL: '#', DEFSTR: '$',
+};
+
 module.exports = {
   _init(tokens, target = 'node', _options = {}) {
     this.tokens = tokens;
@@ -161,6 +179,11 @@ module.exports = {
     this.declarations = [];
     /** @type {Map<string, boolean[]>} Parameters a SUB or FUNCTION may change */
     this.changedParams = new Map();
+    this.liveParams = new Map();
+    this.hasArrayParams = false;
+    this.usesFields = false;
+    /** True when ON ERROR is anywhere in the program. */
+    this.hasErrorTrap = false;
     /** True inside `DEF FN ... END DEF`, which shares the module's variables. */
     this.inDefFn = false;
     this.typeDefinitions = new Map();
@@ -178,6 +201,18 @@ module.exports = {
     this.labels = new Set();
     // Label (or line number) → index of the first DATA item after it, for RESTORE.
     this.dataLabelIndex = new Map();
+    /** @type {string[]} `[line in the editor, number]` of each numbered line, for ERL */
+    this.lineNumbers = [];
+    /** @type {Map<string, string>} What CLEAR gives each variable of the module */
+    this.moduleVariables = new Map();
+    /** @type {number[]} Places of the DATA items in quotes, which are no numbers */
+    this.quotedData = [];
+    /** True when the program has ON TIMER, ON KEY or another event. */
+    this.usesEvents = false;
+    /** True after $ASSERTS: _ASSERT is checked. */
+    this.hasAsserts = false;
+    /** @type {Set<string>} Names from DECLARE LIBRARY */
+    this.libraryNames = new Set();
 
     /** @type {Map<string, string[]>} Label code blocks for GOTO state machine */
     this.labelBlocks = new Map();
@@ -235,8 +270,22 @@ module.exports = {
     return this.scopeStorageOverrides[this.scopeStorageOverrides.length - 1];
   },
 
+  /** OPTION _EXPLICIT and OPTION _EXPLICITARRAY: a name needs a DIM first. */
+  _requireDeclared(name, isArray = false) {
+    if (!(isArray ? this.isExplicitArray : this.isExplicit) || this._hasVar(name)) return;
+    const typeName = this._defaultMetadataForName(name)?.typeName || 'STRING';
+    this._recordError(`${isArray ? 'Array' : 'Variable'} '${name.replace(/[%&!#$~`]+$/, '')}' (${typeName}) not defined`);
+  },
+
   _addVar(name) {
+    this._useStaticStore(name);
     this.currentVars.add(name);
+  },
+
+  /** SUB name (...) STATIC: all variables of the SUB keep their values. */
+  _useStaticStore(name) {
+    if (!this.currentProcedure?.isStatic || this._hasVar(name)) return;
+    this._setStorageOverride(name, `${this.currentProcedure.staticStore}[${JSON.stringify(name)}]`);
   },
 
   /**
@@ -275,7 +324,10 @@ module.exports = {
    * `undefined`.
    */
   _emitImplicitVariable(storageName, initializer, isArray = false) {
-    if (!this.inDefFn) {
+    this._noteModuleVariable(storageName, isArray ? null : initializer);
+    if (this._isStaticStorage(storageName)) {
+      this._emit(`if (${storageName} === undefined) ${storageName} = ${initializer};`);
+    } else if (!this.inDefFn) {
       this._emit(`var ${storageName} = ${storageName} === undefined ? ${initializer} : ${storageName};`);
     } else if (isArray) {
       this._emitDeclaration(`var ${storageName};`);
@@ -283,6 +335,17 @@ module.exports = {
     } else {
       this._emitDeclaration(`var ${storageName} = ${initializer};`);
     }
+  },
+
+  /** Remembers what CLEAR does with a variable; null stands for an array. */
+  _noteModuleVariable(storageName, initializer) {
+    if (this.scopes.length === 1) this.moduleVariables.set(storageName, initializer);
+  },
+
+  /** True for a variable that keeps its value between calls of the SUB. */
+  _isStaticStorage(storageName) {
+    if (!this.currentProcedure) return false;
+    return storageName.startsWith(`${this.currentProcedure.staticStore}[`) || LIVE_PARAM_RE.test(storageName);
   },
 
   _isConst(name) {
@@ -419,7 +482,7 @@ module.exports = {
     if (!metadata) return fallback;
 
     if (metadata.kind === 'fixedString') {
-      return `_fixedString("", ${metadata.length})`;
+      return `"\\0".repeat(${metadata.length})`;
     }
 
     if (metadata.kind === 'string') {
@@ -488,9 +551,50 @@ module.exports = {
       }
 
       metadata = this._getTypeMetadata(fieldSpec);
+      // A field that is an array is always used with an index.
+      if (metadata?.kind === 'array') metadata = metadata.element;
     }
 
     return metadata || null;
+  },
+
+  /** The index of a field that is an array: `(2)` in `player.score(2)`. */
+  _parseMemberIndices() {
+    const indices = [];
+    if (this._matchPunc('(')) {
+      do {
+        indices.push(this._parseExpr());
+      } while (this._matchPunc(','));
+      this._matchPunc(')');
+    }
+    return indices;
+  },
+
+  /** The field names in the tokens from `start` to `end`, without indices. */
+  _membersBetween(start, end) {
+    const members = [];
+    let depth = 0;
+    for (let index = start; index < end; index++) {
+      const { type, value } = this.tokens[index];
+      if (type !== TokenType.PUNCTUATION) continue;
+      if (value === '(') depth++;
+      else if (value === ')') depth--;
+      else if (value === '.' && depth === 0) members.push(this.tokens[index + 1].value);
+    }
+    return members;
+  },
+
+  /** `.name`, `.pos.x` and `.score(2)` after the value `base`, for reading. */
+  _parseMemberPath(base, isMemory = false) {
+    let path = base;
+    while (this._matchPunc('.')) {
+      const member = this._consumeNameToken();
+      if (!member) return path;
+      path += this._memberAccessFragment(isMemory ? member.value.toUpperCase() : member.value);
+      const indices = this._parseMemberIndices();
+      if (indices.length > 0) path = `(_qbArrayGet(${path}, ${indices.join(', ')}))`;
+    }
+    return path;
   },
 
   _parseAssignableTarget(options = {}) {
@@ -501,9 +605,11 @@ module.exports = {
     }
 
     const name = id.value;
+    this._useStaticStore(name);
     const storageName = this._resolveStorageName(name);
     const indices = [];
     const members = [];
+    const memberIndices = [];
     const baseMetadata = this._getVarMetadata(name);
 
     if (this._matchPunc('(')) {
@@ -519,6 +625,7 @@ module.exports = {
         this._raiseSyntaxError(`Expected member name after "." in ${contextLabel}`);
       }
       members.push(member.value);
+      memberIndices.push(this._parseMemberIndices());
     }
 
     const isArrayElement = indices.length > 0;
@@ -550,6 +657,7 @@ module.exports = {
     );
 
     if (!this._hasVar(name) && !this._isCurrentFunctionName(name)) {
+      this._requireDeclared(name, isArrayElement);
       this._addVar(name);
       if (inferredMetadata) {
         this._setVarMetadata(name, inferredMetadata);
@@ -565,6 +673,7 @@ module.exports = {
               : (name.endsWith('$') ? '""' : '0')),
         );
       this._emitImplicitVariable(storageName, initializer, isArrayElement);
+      if (isArrayElement) this._emit(`_qbAssertArrayPath(${storageName}, ${indices.join(', ')});`);
     } else if (isArrayElement) {
       if (resolvedMetadata?.kind === 'array' && resolvedMetadata.autoArray) {
         this._emit(
@@ -597,9 +706,16 @@ module.exports = {
         `if (${targetExpr} == null || typeof ${targetExpr} !== "object") ${targetExpr} = ${baseObjectInitializer};`,
       );
 
+      const addMember = (owner, index) => {
+        const path = `${owner}${this._memberAccessFragment(members[index])}`;
+        const ownIndices = memberIndices[index];
+        if (ownIndices.length === 0) return path;
+        this._emit(`_qbAssertArrayPath(${path}, ${ownIndices.join(', ')});`);
+        return `${path}${ownIndices.map((item) => `[${item}]`).join('')}`;
+      };
       let ownerPath = targetExpr;
       for (let i = 0; i < members.length - 1; i++) {
-        ownerPath = `${ownerPath}${this._memberAccessFragment(members[i])}`;
+        ownerPath = addMember(ownerPath, i);
         const memberMetadata = this._getTargetMetadata(name, {
           arrayElement: isArrayElement,
           members: members.slice(0, i + 1),
@@ -610,7 +726,7 @@ module.exports = {
         );
       }
 
-      targetExpr = `${ownerPath}${this._memberAccessFragment(members[members.length - 1])}`;
+      targetExpr = addMember(ownerPath, members.length - 1);
     }
 
     return {
@@ -634,6 +750,7 @@ module.exports = {
     const storageName = this._resolveStorageName(name);
     const indices = [];
     const members = [];
+    const first = this.pos;
 
     if (this._matchPunc('(')) {
       do {
@@ -642,13 +759,9 @@ module.exports = {
       this._matchPunc(')');
     }
 
-    while (this._matchPunc('.')) {
-      const member = this._consumeNameToken();
-      if (!member) {
-        this._raiseSyntaxError(`Expected member name after "." in ${contextLabel}`);
-      }
-      members.push(member.value);
-    }
+    const base = indices.length > 0 ? `(_qbArrayGet(${storageName}, ${indices.join(', ')}))` : storageName;
+    const expr = this._parseMemberPath(base);
+    members.push(...this._membersBetween(first, this.pos));
 
     const wrapOptions = {};
     if (indices.length > 0) wrapOptions.arrayElement = true;
@@ -656,10 +769,7 @@ module.exports = {
 
     return {
       name,
-      expr:
-        indices.length > 0
-          ? `(_qbArrayGet(${storageName}, ${indices.join(', ')}))${members.map((member) => this._memberAccessFragment(member)).join('')}`
-          : `${storageName}${members.map((member) => this._memberAccessFragment(member)).join('')}`,
+      expr,
       metadata: this._getTargetMetadata(name, wrapOptions),
       wrapOptions,
     };
@@ -713,45 +823,88 @@ module.exports = {
 
   /**
    * An array and a variable may share a name: `DIM Score(3)` and `score = 5`.
-   * Returns the spelling of each array, and of each variable that is assigned
-   * under another spelling of an array's name, so that the two stay apart.
+   * Returns the spelling of each array, and another one for each variable that
+   * has the name of an array, so that the two stay apart. `wholeArrays` holds
+   * the places where an array stands without brackets, as in `ERASE Score`.
    */
   _collectArraySpellings() {
+    const { tokens } = this;
     const spellings = new Map();
-    const scalarSpellings = new Map();
-    const assigned = [];
-    let inDim = false;
+    const variables = new Map();
+    const wholeArrays = new Set();
+    const functions = new Set(
+      tokens.filter((_token, i) => tokens[i - 1]?.value === 'FUNCTION').map(({ value }) => String(value).toUpperCase()),
+    );
+    let statement = '';
+    let isImage = false;
     let atStart = true;
+    let depth = 0;
+    const isAssignedElement = (index) => {
+      let level = 0;
+      for (let i = index + 1; tokens[i] && tokens[i].type !== TokenType.NEWLINE; i++) {
+        if (tokens[i].value === '(') level++;
+        else if (tokens[i].value === ')' && --level === 0) return tokens[i + 1]?.value === '=';
+      }
+      return false;
+    };
 
-    for (let i = this.pos; i < this.tokens.length; i++) {
-      const { type, value } = this.tokens[i];
+    for (let i = this.pos; i < tokens.length; i++) {
+      const { type, value } = tokens[i];
+      const next = tokens[i + 1]?.value;
       if (type === TokenType.NEWLINE || (type === TokenType.PUNCTUATION && value === ':')) {
-        inDim = false;
+        statement = '';
         atStart = true;
+        depth = 0;
         continue;
       }
+      if (type === TokenType.PUNCTUATION) {
+        if (value === '(') depth++;
+        else if (value === ')') depth--;
+      }
       if (type === TokenType.KEYWORD) {
-        if (value === 'DIM' || value === 'REDIM') inDim = true;
+        if (atStart || !statement) {
+          statement = value;
+          isImage = (value === 'GET' || value === 'PUT') && (next === '(' || next === 'STEP');
+        }
         atStart = value === 'THEN' || value === 'ELSE' || value === 'FOR' || value === 'LET';
+        if (atStart) statement = '';
         continue;
       }
       if (type === TokenType.IDENTIFIER) {
-        const next = this.tokens[i + 1]?.value;
+        const previous = tokens[i - 1]?.value;
         const upper = value.toUpperCase();
-        if (inDim && next === '(' && !spellings.has(upper)) spellings.set(upper, value);
-        if (atStart && next === '=') assigned.push(value);
+        const inDim = statement === 'DIM' || statement === 'REDIM';
+        if (functions.has(upper)) {
+          // Its name without brackets is the result, or a call.
+        } else if (next === '(') {
+          const isWhole = tokens[i + 2]?.value === ')' && previous !== 'SUB' && previous !== 'CALL';
+          if ((inDim && depth === 0) || isWhole || (atStart && isAssignedElement(i))) {
+            if (!spellings.has(upper)) spellings.set(upper, value);
+          }
+        } else if (
+          (atStart && next === '=') ||
+          (inDim && depth === 0 && previous !== 'AS' && previous !== '.') ||
+          (depth === 0 && (statement === 'READ' || statement === 'INPUT') && previous !== '.')
+        ) {
+          if (!variables.has(upper)) variables.set(upper, []);
+          variables.get(upper).push(value);
+        }
+        const isBound = previous === '(' && /^[LU]BOUND$/.test(String(tokens[i - 2]?.value));
+        const isWholeArray = isBound || statement === 'ERASE' || (depth === 0 && (isImage || statement === 'PALETTE'));
+        if (isWholeArray) wholeArrays.add(i);
       }
       atStart = false;
     }
 
-    for (const name of assigned) {
-      const upper = name.toUpperCase();
+    const scalarSpellings = new Map();
+    for (const [upper, names] of variables) {
       const array = spellings.get(upper);
-      if (array !== undefined && array !== name && !scalarSpellings.has(upper)) {
-        scalarSpellings.set(upper, name);
-      }
+      if (array === undefined || this._plainSubs.has(upper)) continue;
+      const first = array[0] === array[0].toUpperCase() ? array[0].toLowerCase() : array[0].toUpperCase();
+      const other = names.find((name) => name !== array) || first + array.slice(1);
+      if (other !== array) scalarSpellings.set(upper, other);
     }
-    return { spellings, scalarSpellings };
+    return { spellings, scalarSpellings, wholeArrays };
   },
 
   /**
@@ -778,7 +931,10 @@ module.exports = {
       let j = i + 2;
       if (isPunc(tokens[j], '(')) {
         let byValue = false;
-        for (j++; tokens[j] && tokens[j].type !== TokenType.NEWLINE; j++) {
+        let depth = 1;
+        for (j++; tokens[j] && tokens[j].type !== TokenType.NEWLINE && depth > 0; j++) {
+          if (isPunc(tokens[j], '(')) depth++;
+          else if (isPunc(tokens[j], ')')) depth--;
           const previous = tokens[j - 1];
           if (tokens[j].type === TokenType.KEYWORD && tokens[j].value === 'BYVAL') byValue = true;
           else if (
@@ -786,7 +942,9 @@ module.exports = {
             (isPunc(previous, '(') || isPunc(previous, ',') || previous.type === TokenType.KEYWORD) &&
             !(previous.type === TokenType.KEYWORD && previous.value === 'AS')
           ) {
-            params.push({ name: tokens[j].value, byValue: byValue || isPunc(tokens[j + 1], '(') });
+            if (isPunc(tokens[j + 1], '(')) this.hasArrayParams = true;
+            const isRecord = tokens[j + 1]?.value === 'AS' && tokens[j + 2]?.type === TokenType.IDENTIFIER;
+            params.push({ name: tokens[j].value, byValue: byValue || isPunc(tokens[j + 1], '('), isRecord });
             byValue = false;
           }
         }
@@ -835,6 +993,343 @@ module.exports = {
       }
       if (changed.includes(true)) this.changedParams.set(name, changed);
     }
+    this._collectLiveParams(procedures);
+  },
+
+  /**
+   * Finds the parameters that must be the variable of the caller itself and
+   * not a copy of it: the procedure, or an error or event handler, can reach
+   * that variable under another name while the procedure runs.
+   */
+  _collectLiveParams(procedures) {
+    const { tokens } = this;
+    const byName = new Map(procedures.map((procedure) => [procedure.name, procedure]));
+    const main = { name: null, params: [], uses: new Set(), calls: [] };
+    const shared = new Set();
+    let hasHandlers = false;
+    let owner = main;
+    let isSharing = false;
+    for (let i = 0; i < tokens.length; i++) {
+      const { type, value } = tokens[i];
+      if (type === TokenType.NEWLINE || value === ':') isSharing = false;
+      if (type === TokenType.KEYWORD) {
+        if (value === 'SHARED') isSharing = true;
+        const before = tokens[i - 1]?.value;
+        if (value === 'ON' && tokens[i + 1]?.type === TokenType.KEYWORD && before !== 'OPTION') hasHandlers = true;
+        if ((value === 'SUB' || value === 'FUNCTION') && before === 'END') owner = main;
+        const procedure = before === 'END' || before === 'EXIT' ? null : byName.get(tokens[i + 1]?.value);
+        if ((value === 'SUB' || value === 'FUNCTION') && procedure && before !== 'DECLARE') {
+          Object.assign(procedure, { uses: new Set(), calls: [] });
+          owner = procedure;
+          while (tokens[i + 1] && tokens[i + 1].type !== TokenType.NEWLINE) i++;
+        }
+        continue;
+      }
+      if (type !== TokenType.IDENTIFIER) continue;
+      if (isSharing) shared.add(value);
+      if (byName.has(value)) owner.calls.push({ callee: value, args: this._argumentRoots(i + 1) });
+      else owner.uses.add(value);
+    }
+
+    const all = [main, ...procedures.filter((procedure) => procedure.uses)];
+    if (hasHandlers) for (const name of main.uses) shared.add(name);
+    // What a procedure reaches, with the procedures that it calls.
+    const reach = new Map(all.map((item) => [item.name, new Set(hasHandlers ? shared : item.uses)]));
+    for (let isDone = false; !isDone;) {
+      isDone = true;
+      for (const item of all) {
+        const own = reach.get(item.name);
+        const { size } = own;
+        for (const { callee } of item.calls) for (const name of reach.get(callee) || []) own.add(name);
+        if (own.size !== size) isDone = false;
+      }
+    }
+
+    const live = new Map(procedures.map(({ name, params }) => [name, params.map(() => false)]));
+    for (let isDone = false; !isDone;) {
+      isDone = true;
+      for (const item of all) {
+        for (const { callee, args } of item.calls) {
+          const { params } = byName.get(callee);
+          args.forEach((root, index) => {
+            const param = params[index];
+            if (!root || !param || param.byValue || param.isRecord || live.get(callee)[index]) return;
+            const own = item.params.findIndex(({ name }) => name === root);
+            const isTwice = args.some((other, place) => other === root && place !== index);
+            const isReached = own < 0 && shared.has(root) && reach.get(callee).has(root);
+            if (!isReached && !(isTwice && this.changedParams.has(callee)) && !live.get(item.name)?.[own]) return;
+            live.get(callee)[index] = true;
+            isDone = false;
+          });
+        }
+      }
+    }
+    for (const [name, params] of live) if (params.includes(true)) this.liveParams.set(name, params);
+  },
+
+  /** The variable of each argument from a token on; null for an expression. */
+  _argumentRoots(index) {
+    const { tokens } = this;
+    const hasBrackets = tokens[index]?.value === '(';
+    const roots = [];
+    let depth = 0;
+    let root;
+    for (let i = hasBrackets ? index + 1 : index; i < tokens.length; i++) {
+      const { type, value } = tokens[i];
+      const isPunc = type === TokenType.PUNCTUATION;
+      const isEnd = type === TokenType.NEWLINE || type === TokenType.EOF || (isPunc && value === ':') || value === 'ELSE';
+      if (isEnd || (isPunc && value === ')' && depth === 0)) break;
+      if (isPunc && value === ',' && depth === 0) {
+        roots.push(root ?? null);
+        root = undefined;
+      } else if (isPunc && value === '(') {
+        if (root === undefined) root = null;
+        depth++;
+      } else if (isPunc && value === ')') {
+        depth--;
+      } else if (depth === 0) {
+        if (root === undefined) root = type === TokenType.IDENTIFIER ? value : null;
+        else if (!(isPunc && value === '.') && tokens[i - 1].value !== '.') root = null;
+      }
+    }
+    roots.push(root ?? null);
+    return roots;
+  },
+
+  /**
+   * `x!` and `x` are one variable, and so are `n%` and `n` after
+   * `DIM n AS INTEGER`. Gives such names the spelling without a suffix, and
+   * every call of FUNCTION f% the name that its definition has.
+   */
+  _unifySuffixes() {
+    const { tokens } = this;
+    const bare = new Set();
+    const suffixed = new Set();
+    for (const { type, value } of tokens) {
+      if (type !== TokenType.IDENTIFIER) continue;
+      const match = NAME_SUFFIX_RE.exec(value);
+      if (match) suffixed.add(match[1].toUpperCase());
+      else bare.add(value.toUpperCase());
+    }
+    const shared = new Set([...suffixed].filter((name) => bare.has(name)));
+    if (shared.size === 0) return;
+
+    const isPunc = (token, value) => token?.type === TokenType.PUNCTUATION && token.value === value;
+    const isEnd = (token) =>
+      !token || token.type === TokenType.NEWLINE || token.type === TokenType.EOF || isPunc(token, ':');
+    const isKeyword = (token, value) => token?.type === TokenType.KEYWORD && token.value === value;
+    /** The suffix for the type words after AS, or '?' for another type. */
+    const typeAt = (index) => {
+      let words = String(tokens[index]?.value || '').toUpperCase();
+      if (words === '_UNSIGNED') words += ` ${String(tokens[index + 1]?.value || '').toUpperCase()}`;
+      return SUFFIX_BY_TYPE[words] || '?';
+    };
+
+    const functions = new Map();
+    tokens.forEach((token, index) => {
+      if (token.type !== TokenType.IDENTIFIER) return;
+      const previous = tokens[index - 1];
+      if (!isKeyword(previous, 'FUNCTION') && !(isKeyword(previous, 'DEF') && /^FN/i.test(token.value))) return;
+      if (isKeyword(tokens[index - 2], 'END') || isKeyword(tokens[index - 2], 'EXIT')) return;
+      const match = NAME_SUFFIX_RE.exec(token.value);
+      functions.set((match ? match[1] : token.value).toUpperCase(), token.value);
+    });
+
+    // Types of the names of a scope: `NAME` for a variable, `NAME(` for an array.
+    const globals = new Map();
+    const sharedNames = new Set();
+    let locals = null;
+    const letters = {};
+
+    /** Notes the types that DIM a AS LONG, b(5) AS STRING gives from `index`. */
+    const noteDeclarations = (index, isParameterList) => {
+      const target = locals || globals;
+      let isShared = false;
+      let depth = 0;
+      let leading = null;
+      for (let i = index; i < tokens.length; i++) {
+        const token = tokens[i];
+        if (isPunc(token, '(')) depth++;
+        else if (isPunc(token, ')')) {
+          depth--;
+          if (isParameterList && depth < 0) return;
+        } else if (isEnd(token)) return;
+        if (isKeyword(token, 'SHARED')) isShared = true;
+        const before = tokens[i - 1];
+        if (depth === 0 && isKeyword(token, 'AS') && i > 0 && before.type === TokenType.KEYWORD) {
+          leading = typeAt(i + 1);
+        }
+        if (depth !== 0 || token.type !== TokenType.IDENTIFIER) continue;
+        if (before.type === TokenType.IDENTIFIER || isKeyword(before, 'AS')) continue;
+        let j = i + 1;
+        const isArray = isPunc(tokens[j], '(');
+        if (isArray) {
+          for (let open = 0; j < tokens.length && !isEnd(tokens[j]); j++) {
+            if (isPunc(tokens[j], '(')) open++;
+            else if (isPunc(tokens[j], ')') && --open === 0) {
+              j++;
+              break;
+            }
+          }
+        }
+        const type = isKeyword(tokens[j], 'AS') ? typeAt(j + 1) : leading;
+        const key = token.value.toUpperCase() + (isArray ? '(' : '');
+        if (type) target.set(key, type);
+        if (isShared) sharedNames.add(key);
+      }
+    };
+
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token.type === TokenType.KEYWORD) {
+        const { value } = token;
+        const previous = tokens[i - 1];
+        if (value === 'SUB' || value === 'FUNCTION') {
+          if (isKeyword(previous, 'END')) locals = null;
+          else if (tokens[i + 1]?.type === TokenType.IDENTIFIER && isEnd(previous || null)) {
+            locals = new Map();
+            if (isPunc(tokens[i + 2], '(')) noteDeclarations(i + 3, true);
+          }
+        } else if (value === 'DIM' || value === 'REDIM' || value === 'STATIC' || value === 'COMMON') {
+          noteDeclarations(i + 1, false);
+        } else if (value === 'SHARED' && isEnd(previous) && locals) {
+          for (let j = i + 1; !isEnd(tokens[j]); j++) {
+            if (tokens[j].type !== TokenType.IDENTIFIER) continue;
+            const key = tokens[j].value.toUpperCase() + (isPunc(tokens[j + 1], '(') ? '(' : '');
+            if (globals.has(key)) locals.set(key, globals.get(key));
+          }
+        } else if (DEF_TYPE_KEYWORDS[value] || value === '_DEFINE') {
+          let suffix = DEF_TYPE_KEYWORDS[value];
+          const ranges = [];
+          let j = i + 1;
+          for (; !isEnd(tokens[j]); j++) {
+            if (isKeyword(tokens[j], 'AS')) {
+              suffix = typeAt(j + 1);
+              break;
+            }
+            const letter = String(tokens[j].value)[0].toUpperCase();
+            if (letter === '-') ranges.push('-');
+            else if (/[A-Z]/.test(letter)) ranges.push(letter);
+          }
+          ranges.forEach((letter, index) => {
+            if (letter === '-') return;
+            const last = ranges[index + 1] === '-' ? ranges[index + 2] : letter;
+            for (let code = letter.charCodeAt(0); code <= last?.charCodeAt(0); code++) {
+              letters[String.fromCharCode(code)] = suffix;
+            }
+          });
+        }
+        continue;
+      }
+      if (token.type !== TokenType.IDENTIFIER || isPunc(tokens[i - 1], '.')) continue;
+
+      const match = NAME_SUFFIX_RE.exec(token.value);
+      const base = match ? match[1] : token.value;
+      const upper = base.toUpperCase();
+      if (!shared.has(upper)) continue;
+      if (functions.has(upper)) {
+        const name = functions.get(upper);
+        const own = NAME_SUFFIX_RE.exec(name)?.[2] || letters[upper[0]] || '!';
+        if (!match || match[2] === own) token.value = name;
+        continue;
+      }
+      if (!match) continue;
+      const key = upper + (isPunc(tokens[i + 1], '(') ? '(' : '');
+      const type =
+        locals?.get(key) ||
+        (!locals || sharedNames.has(key) ? globals.get(key) : null) ||
+        letters[upper[0]] ||
+        '!';
+      if (type === match[2]) token.value = base;
+    }
+  },
+
+  /** Puts the value of _TRUE, _KEY_F1 and so on where the program uses them. */
+  _insertBuiltinConstants() {
+    const uses = [];
+    const own = new Set();
+    let isConst = false;
+    for (let i = 0; i < this.tokens.length; i++) {
+      const token = this.tokens[i];
+      if (token.type === TokenType.NEWLINE || (token.type === TokenType.PUNCTUATION && token.value === ':')) isConst = false;
+      else if (token.type === TokenType.KEYWORD && token.value === 'CONST') isConst = true;
+      else if (token.type === TokenType.IDENTIFIER && token.value[0] === '_') {
+        const name = token.value.toUpperCase().replace(/[^A-Z0-9_].*$/, '');
+        if (!BUILTIN_CONSTANTS.has(name)) continue;
+        uses.push([token, name]);
+        if (isConst && this.tokens[i + 1]?.value === '=') own.add(name);
+      }
+    }
+    for (const [token, name] of uses) {
+      if (own.has(name)) continue;
+      const { isText, value } = BUILTIN_CONSTANTS.get(name);
+      token.type = isText ? TokenType.STRING : TokenType.NUMBER;
+      token.value = value;
+    }
+  },
+
+  /** Words that QB64 does not reserve are names in a program that uses them so. */
+  _freeUnusedKeywords() {
+    const { tokens } = this;
+    const isWord = (token) =>
+      token?.type === TokenType.KEYWORD && /^(?:CONTINUE|BYREF|BYVAL|PRESERVE|ANY|USR|CALLS)$/.test(token.value);
+    const names = new Set();
+    tokens.forEach((token, i) => {
+      if (!isWord(token)) return;
+      const before = tokens[i - 1];
+      const isDeclared = ['SUB', 'FUNCTION', 'DIM', 'CONST'].includes(before?.value);
+      const isFirst = !before || before.type === TokenType.NEWLINE || before.value === ':';
+      if (isDeclared || (isFirst && tokens[i + 1]?.value === '=')) names.add(token.value);
+    });
+    if (names.size === 0) return;
+    for (const token of tokens) if (isWord(token) && names.has(token.value)) token.type = TokenType.IDENTIFIER;
+  },
+
+  /** `my.var = 5`: without a TYPE, the dot is a part of the name. */
+  _joinDottedNames() {
+    const tokens = this.tokens;
+    const isDot = (index) => tokens[index]?.type === TokenType.PUNCTUATION && tokens[index].value === '.';
+    const isWord = (token) => token?.type === TokenType.IDENTIFIER || token?.type === TokenType.KEYWORD;
+    if (!tokens.some((_token, index) => isDot(index))) return;
+
+    // Names with a TYPE: `p AS Player`, `list(9) AS Player`, `DIM AS Player a, b`.
+    const records = new Set();
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i].type !== TokenType.KEYWORD || tokens[i].value !== 'AS') continue;
+      const type = tokens[i + 1];
+      if (type?.type !== TokenType.IDENTIFIER && type?.value !== '_MEM') continue;
+      let index = i - 1;
+      if (tokens[index]?.value === ')') {
+        for (let depth = 0; index >= 0; index--) {
+          if (tokens[index].value === ')') depth++;
+          else if (tokens[index].value === '(' && --depth === 0) break;
+        }
+        index--;
+      }
+      if (tokens[index]?.type === TokenType.IDENTIFIER) records.add(tokens[index].value.toUpperCase());
+      for (let next = i + 2, depth = 0; tokens[next]?.type !== TokenType.NEWLINE && tokens[next]; next++) {
+        const { value } = tokens[next];
+        if (value === ':') break;
+        if (value === '(') depth++;
+        else if (value === ')') depth--;
+        else if (depth === 0 && tokens[next].type === TokenType.IDENTIFIER) records.add(value.toUpperCase());
+      }
+    }
+
+    let count = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      tokens[count++] = token;
+      const isName = token.type === TokenType.KEYWORD && isDot(i + 1) && isWord(tokens[i + 2]) && !isDot(i - 1);
+      if (isName && /^[A-Z]/.test(token.value)) token.type = TokenType.IDENTIFIER;
+      if (token.type !== TokenType.IDENTIFIER || records.has(token.value.toUpperCase())) continue;
+      if (count > 1 && tokens[count - 2].type === TokenType.PUNCTUATION && tokens[count - 2].value === '.') continue;
+      while (isDot(i + 1) && isWord(tokens[i + 2])) {
+        token.value += `.${tokens[i + 2].value}`;
+        i += 2;
+      }
+    }
+    tokens.length = count;
   },
 
   /**
@@ -845,12 +1340,30 @@ module.exports = {
    * call frames and a property load per token for no benefit here.
    */
   _collectDataValues() {
+    this._freeUnusedKeywords();
+    this._insertBuiltinConstants();
+    this._joinDottedNames();
+    this._unifySuffixes();
     const tokens = this.tokens;
+    this._plainSubs = new Set();
+    this.hasErrorTrap = tokens.some(({ value }, i) => value === 'ON' && tokens[i + 1]?.value === 'ERROR');
+    this.usesFields = tokens.some(({ type, value }) => type === TokenType.KEYWORD && value === 'FIELD');
+    for (let i = 1; i < tokens.length; i++) {
+      const isDeclared = tokens[i - 1].value === 'SUB' && !['END', 'EXIT'].includes(tokens[i - 2]?.value);
+      if (isDeclared && tokens[i + 1]?.value !== '(') this._plainSubs.add(String(tokens[i].value).toUpperCase());
+    }
+    // `title:` is a label and not a call when GOTO or ON ERROR refers to it.
+    for (let i = 0; i < tokens.length; i++) {
+      if (!['GOTO', 'GOSUB', 'RESTORE', 'RESUME'].includes(tokens[i].value)) continue;
+      do i++;
+      while (tokens[i] && this._plainSubs.delete(String(tokens[i].value).toUpperCase()) && tokens[i + 1]?.value === ',' && i++);
+      i--;
+    }
     const length = tokens.length;
     const labels = this.labels;
     const dataValues = this.dataValues;
     const dataLabelIndex = this.dataLabelIndex;
-    const { spellings, scalarSpellings } = this._collectArraySpellings();
+    const { spellings, scalarSpellings, wholeArrays } = this._collectArraySpellings();
     // Scans from the current position and leaves this.pos untouched, matching
     // the original save/restore behaviour without mutating parser state.
     let i = this.pos;
@@ -863,11 +1376,7 @@ module.exports = {
       if (token.type === TokenType.IDENTIFIER) {
         const upper = token.value.toUpperCase();
         const scalar = scalarSpellings.get(upper);
-        if (
-          scalar !== undefined &&
-          token.value !== spellings.get(upper) &&
-          tokens[i + 1]?.value !== '('
-        ) {
+        if (scalar !== undefined && tokens[i + 1]?.value !== '(' && !wholeArrays.has(i)) {
           token.value = scalar;
         } else {
           const spelling = spellings.get(upper);
@@ -901,6 +1410,12 @@ module.exports = {
       ) {
         const name = String(token.value);
         if (!dataLabelIndex.has(name)) dataLabelIndex.set(name, dataValues.length);
+        this.lineNumbers.push(`[${token.line || 1}, ${Number(name)}]`);
+      }
+
+      if (token.type === TokenType.KEYWORD && token.value === 'ON') {
+        const source = tokens[i + 1]?.value;
+        if (EVENT_SOURCES.has(source) && tokens[i + 2]?.value === '(') this.usesEvents = true;
       }
 
       if (token.type !== TokenType.KEYWORD || token.value !== 'DATA') {
@@ -916,11 +1431,14 @@ module.exports = {
         let value;
         if (type === TokenType.STRING) {
           value = JSON.stringify(item.value);
+          if (item.isQuoted) this.quotedData.push(dataValues.length);
           i++;
         } else if (type === TokenType.NUMBER) {
           // Keep the spelling of `1.50` or `007` for READ into a string.
           value =
-            String(Number(item.value)) === item.value ? item.value : JSON.stringify(item.value);
+            String(Number(item.value)) === item.value && Number.isSafeInteger(Math.trunc(Number(item.value)))
+              ? item.value
+              : JSON.stringify(item.value);
           i++;
         } else {
           break;
@@ -1015,6 +1533,7 @@ module.exports = {
       return;
     }
     this._emit(`_qbTrackSourceLine(${sourceLine});`);
+    if (this.usesEvents) this._emit('if (_xDue()) await _xRunEvents();');
   },
 
   _emitTracked(code, sourceLine) {
@@ -1040,61 +1559,39 @@ const rl = readline.createInterface({
   terminal: process.stdin.isTTY || false,
   crlfDelay: Infinity,
 });
+let _isInputClosed = false;
+rl.on('close', () => { _isInputClosed = true; });
 
-let _nodeCursorCol = 1;
 function _print(text, newline) {
-  const rawContent = String(text);
-  let content = '';
-  const parts = rawContent.split('\\x01');
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 2 === 1) {
-      const type = parts[i][0];
-      const val = parseInt(parts[i].substring(1), 10);
-      if (type === 'S') {
-        const spaces = Math.max(0, val);
-        content += ' '.repeat(spaces);
-        _nodeCursorCol += spaces;
-      } else if (type === 'T') {
-        if (val >= _nodeCursorCol) {
-          const spaces = val - _nodeCursorCol;
-          content += ' '.repeat(spaces);
-          _nodeCursorCol += spaces;
-        }
-      } else if (type === 'Z') {
-        const nextZone = Math.floor((_nodeCursorCol - 1) / 14) * 14 + 14 + 1;
-        const spaces = nextZone - _nodeCursorCol;
-        content += ' '.repeat(spaces);
-        _nodeCursorCol += spaces;
-      } else {
-        content += parts[i];
-      }
-    } else {
-      const str = parts[i];
-      content += str;
-      const lines = str.split('\\n');
-      if (lines.length > 1) {
-        _nodeCursorCol = lines[lines.length - 1].length + 1;
-      } else {
-        _nodeCursorCol += str.length;
-      }
-    }
-  }
-  if (newline) _nodeCursorCol = 1;
-  text = content;
-  if (newline) console.log(text);
-  else process.stdout.write(String(text));
+  // An image as _DEST takes the text; the screen itself is the terminal.
+  if (_runtime.print?.(text, newline)) return;
+  const content = _expandPrintCodes(text, _cursorCol);
+  _cursorCol = newline ? 1 : _printColumn(content, _cursorCol);
+  if (newline) console.log(_pcText(content));
+  else process.stdout.write(_pcText(content));
+}
+
+// CHR$(128) to CHR$(255) as the PC shows them.
+const _PC_SYMBOLS =
+  'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
+function _pcText(text) {
+  if (${this._usesLatinText()}) return text;
+  return text.replace(/[\u0080-\u00ff]/g, (char) => _PC_SYMBOLS[char.charCodeAt(0) - 128]);
 }
 
 function _input(prompt) {
   return new Promise(resolve => {
-    if (rl.terminal === false || !process.stdin.isTTY) {
+    if (_isInputClosed) {
       process.stdout.write(prompt || '');
+      return resolve(null);
     }
+    rl.once('close', () => resolve(null));
     rl.question(prompt || '', answer => resolve(answer));
   });
 }
 
-function _cls() {
+function _cls(method, color) {
+  if (_runtime.cls?.(method, color)) return;
   console.clear();
 }
 `);
@@ -1165,6 +1662,7 @@ const _source = _runtime.source || (() => {});
 const _font = _runtime.font || (() => {});
 const _setAlpha = _runtime.setAlpha || (() => {});
 const _clearColor = _runtime.clearColor || (() => {});
+const _controlchr = _runtime.getControlchr || (() => 0);
 const _PAINT = _paint;
 const _mouseinput = _runtime.mouseinput || (() => 0);
 const _mousex = _runtime.mousex || (() => 0);
@@ -1251,42 +1749,42 @@ const _FONTHEIGHT = _runtime.fontheight || (() => 16);
 const _PRINTUSING = _runtime.printusing || ((fmt, ...v) => String(v.join('')));
 
 // WRITE helpers
-const _writeQuoted   = _runtime.writeQuoted   || ((v) => typeof v === 'string' ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
+const _writeQuoted   = _runtime.writeQuoted   || ((v) => typeof v === 'string' ? '"' + v + '"' : _qbBare(v));
 const _writeFileLine = typeof _runtime.writeFileLine === 'function'
   ? _runtime.writeFileLine.bind(_runtime)
   : (async (filenum, line) => {
     await _printFile(filenum, String(line ?? '') + _FILE_NEWLINE);
   });
 
-// MID$ assignment helper
-function _midAssign(target, start, length, replacement) {
-  const s = String(target || '');
-  const r = String(replacement || '');
-  const st = Math.max(0, Math.floor(Number(start)) - 1);
-  if (st >= s.length) return s;
-  const maxReplaceable = s.length - st;
-  let len = length !== undefined ? Math.floor(Number(length)) : r.length;
-  len = Math.min(len, r.length, maxReplaceable);
-  if (len <= 0) return s;
-  return s.substring(0, st) + r.substring(0, len) + s.substring(st + len);
-}
-
-// Frame rate limiter (legacy)
-let _lastLimitTime = Date.now();
-async function _limit(fps) {
-  const frameTime = 1000 / fps;
-  const elapsed = Date.now() - _lastLimitTime;
-  if (elapsed < frameTime) {
-    await new Promise(r => setTimeout(r, frameTime - elapsed));
-  }
-  _lastLimitTime = Date.now();
-}
 `);
     }
 
     this.output.push(`
 function _sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/** Turns the marks of SPC, TAB and a comma in PRINT into spaces. */
+function _expandPrintCodes(text, column, newline = '\\n') {
+  let col = column;
+  return String(text).split(/\\x01([STZM]-?\\d*)\\x01/).map((part, index) => {
+    let added = part;
+    if (index % 2 === 1) {
+      const count = Number(part.slice(1));
+      if (part[0] === 'M') added = '';
+      else if (part[0] === 'Z') added = ' '.repeat(14 - ((col - 1) % 14));
+      else if (part[0] === 'S') added = ' '.repeat(Math.max(0, count));
+      else added = count >= col ? ' '.repeat(count - col) : newline + ' '.repeat(Math.max(0, count - 1));
+    }
+    col = _printColumn(added, col);
+    return added;
+  }).join('');
+}
+
+/** The column after a text that starts in \`column\`. */
+function _printColumn(text, column) {
+  const line = Math.max(text.lastIndexOf('\\n'), text.lastIndexOf('\\r'));
+  return line < 0 ? column + text.length : text.length - line;
 }
 
 const _MAIN_MEMORY_SIZE = 1024 * 1024;
@@ -1335,6 +1833,18 @@ function _coerceMemoryView(target) {
   return _mainMemory;
 }
 
+const _MEM_TYPE_CODES = {
+  BYTE: 129, INTEGER: 130, LONG: 132, INTEGER64: 136, SINGLE: 260, DOUBLE: 264, FLOAT: 288, OFFSET: 8328, MEM: 4096,
+};
+/** The TYPE field of a _MEM block. */
+function _memTypeCode(spec, isArray) {
+  let code = isArray ? 65536 : 0;
+  if (spec?.kind === 'type') return code + 32768;
+  if (spec?.kind === 'fixedString' || spec?.kind === 'string') return code + 512;
+  const [, sign, name] = /^(UNSIGNED )?_?(\\w+)/.exec(String(spec?.typeName).toUpperCase()) || [];
+  return code + (_MEM_TYPE_CODES[name] ?? 0) + (sign ? 1024 : 0);
+}
+
 function _createMemBlock(view, metadata = {}) {
   const memView = _coerceMemoryView(view);
   return {
@@ -1343,6 +1853,7 @@ function _createMemBlock(view, metadata = {}) {
     byteOffset: Number(metadata.byteOffset) || memView.byteOffset || 0,
     byteLength: Number(metadata.byteLength) || memView.length || 0,
     type: metadata.type || '_MEM',
+    TYPE: metadata.typeCode || 0,
     imageHandle: metadata.imageHandle ?? null,
     sync: typeof metadata.sync === 'function' ? metadata.sync : null,
     freed: false,
@@ -1357,13 +1868,13 @@ function _loadMemoryBlock(mem, offset, count) {
   mem?.load?.(Math.max(0, Math.trunc(Number(offset) || 0)), Math.max(0, Number(count) || 0));
 }
 
-function _memCells(size, cellCount, read, write) {
+function _memCells(size, cellCount, read, write, typeCode) {
   const view = new Uint8Array(size * cellCount);
   const eachCell = (offset, count, action) => {
     const last = Math.min(cellCount, Math.ceil((offset + count) / size));
     for (let cell = Math.floor(offset / size); cell < last; cell++) action(cell);
   };
-  const block = _createMemBlock(view, { elementSize: size });
+  const block = _createMemBlock(view, { elementSize: size, typeCode });
   block.load = (offset, count) => eachCell(offset, count, (cell) => {
     view.set(_binaryStringToBytes(read(cell), size), cell * size);
   });
@@ -1382,6 +1893,7 @@ function _memVariable(getValue, setValue, spec) {
     1,
     () => _serializeTypedValue(getValue(), spec),
     (cell, data) => setValue(_deserializeTypedValue(data, spec)),
+    _memTypeCode(spec, false),
   );
 }
 
@@ -1411,7 +1923,8 @@ function _memArray(getArray, spec, ...indices) {
       parent = parent[index];
     }
   };
-  return _memCells(
+  const source = getArray();
+  const block = _memCells(
     size,
     total - first,
     (cell) => {
@@ -1422,7 +1935,16 @@ function _memArray(getArray, spec, ...indices) {
       const [parent, index] = locate(cell);
       parent[index] = _deserializeTypedValue(data, spec);
     },
+    _memTypeCode(spec, true),
   );
+  // REDIM makes a new array: the block of the old one is gone.
+  block.isAlive = () => getArray() === source;
+  return block;
+}
+
+/** _MEMELEMENT(list(2)): only that element. */
+function _memElement(block) {
+  return Object.assign(block, { SIZE: block.ELEMENTSIZE, byteLength: block.ELEMENTSIZE });
 }
 
 function _syncMemoryBlock(mem, offset, count) {
@@ -1432,29 +1954,69 @@ function _syncMemoryBlock(mem, offset, count) {
   }
 }
 
+// Variables whose address the program asked for with VARSEG or VARPTR.
+const _qbMemoryRegions = [];
+// _OFFSET gives addresses from here on, which no index of a block reaches.
+const _QB_ADDRESSES = 2 ** 40;
+function _memoryRegion(addr) {
+  if (_qbMemoryRegions.length === 0) return null;
+  const absolute = _defSegBase + Math.trunc(Number(addr) || 0);
+  const region = _qbMemoryRegions.find(({ base, block }) => absolute >= base && absolute < base + block.SIZE);
+  return region ? { block: region.block, offset: absolute - region.base } : null;
+}
+
 function _peek(addr) {
-  return _mainMemory[_resolveMemoryAddress(addr)];
+  const region = _memoryRegion(addr);
+  if (region) return _memread(region.block, region.offset, 1).charCodeAt(0);
+  const absolute = _resolveMemoryAddress(addr);
+  return _runtime.peekScreen?.(absolute) ?? _mainMemory[absolute];
 }
 
 function _poke(addr, value) {
-  _mainMemory[_resolveMemoryAddress(addr)] = _normalizeByte(value);
+  const region = _memoryRegion(addr);
+  if (region) _memwrite(region.block, region.offset, String.fromCharCode(_normalizeByte(value)));
+  else {
+    const absolute = _resolveMemoryAddress(addr);
+    _mainMemory[absolute] = _normalizeByte(value);
+    _runtime.pokeScreen?.(absolute, _mainMemory[absolute]);
+  }
+}
+
+let _lastFrame = 0;
+/** The value of a port that QB64 has, or undefined. */
+function _readPort(port) {
+  // &H3DA: 8 once in every frame of the monitor.
+  if (port !== 0x3DA) return _runtime.readPort?.(port);
+  const frame = Math.floor(performance.now() * 0.06);
+  if (frame === _lastFrame) return 0;
+  _lastFrame = frame;
+  return 8;
+}
+
+function _checkPort(port) {
+  const number = _qbBankersRound(port);
+  if (number > 65535 || number < -65536) throw _qbMakeRuntimeError(6, undefined, _currentSourceLine);
+  return number & 0xFFFF;
 }
 
 function _inp(port) {
-  return _ioPorts[_normalizeWord(port)];
+  const number = _checkPort(port);
+  return _readPort(number) ?? _ioPorts[number];
 }
 
 function _out(port, value) {
-  _ioPorts[_normalizeWord(port)] = _normalizeByte(value);
-  return _ioPorts[_normalizeWord(port)];
+  const number = _checkPort(port);
+  _ioPorts[number] = _normalizeByte(value);
+  _runtime.writePort?.(number, _ioPorts[number]);
 }
 
 async function _wait(port, andMask, xorMask) {
-  const normalizedPort = _normalizeWord(port);
+  const number = _checkPort(port);
   const andValue = _normalizeByte(andMask);
   const xorValue = _normalizeByte(xorMask);
 
-  while (((_ioPorts[normalizedPort] ^ xorValue) & andValue) === 0) {
+  // A port that is not there never changes: the program goes on.
+  for (let value; (value = _readPort(number)) !== undefined && ((value ^ xorValue) & andValue) === 0; ) {
     await _sleep(1);
   }
 }
@@ -1464,7 +2026,7 @@ function _defSeg(segment) {
     _defSegBase = 0;
     return;
   }
-  _defSegBase = Math.max(0, Math.trunc(Number(segment) || 0) << 4);
+  _defSegBase = (_qbBankersRound(segment) & 0xFFFF) << 4;
 }
 
 function _memnew(bytes) {
@@ -1475,12 +2037,16 @@ function _memnew(bytes) {
   });
 }
 
+function _memIsAlive(mem) {
+  return !mem.freed && (!mem.isAlive || mem.isAlive());
+}
+
 function _memexists(mem) {
-  if (!mem || mem.freed) return 0;
-  return _coerceMemoryView(mem).length > 0 ? -1 : 0;
+  return mem && _memIsAlive(mem) ? -1 : 0;
 }
 
 function _offset(value) {
+  if (typeof value === 'number' || typeof value === 'bigint') return value;
   if (value && value._qbasicMem) {
     return Number(value.byteOffset) || 0;
   }
@@ -1544,79 +2110,86 @@ function _memimage(handle) {
 }
 
 function _memfree(mem) {
-  if (mem && typeof mem === 'object') {
-    mem.freed = true;
-    if (mem.view instanceof Uint8Array && mem.type === '_MEMNEW') {
-      mem.view = new Uint8Array(0);
-      mem.byteLength = 0;
-    }
-  }
+  if (!mem || typeof mem !== 'object') _memFail(309);
+  if (!_memIsAlive(mem)) _memFail(307);
+  mem.freed = true;
+}
+
+function _memFail(code) {
+  throw _qbMakeRuntimeError(code, undefined, _currentSourceLine);
+}
+
+/** The place in a block that _OFFSET(variable) or a number means. */
+function _memIndex(off) {
+  const index = Math.trunc(Number(off) || 0);
+  if (index < _QB_ADDRESSES) return index;
+  const region = _qbMemoryRegions.find(({ base, block }) =>
+    index - _QB_ADDRESSES >= base && index - _QB_ADDRESSES <= base + block.SIZE);
+  return region ? index - _QB_ADDRESSES - region.base : -1;
+}
+
+/** Checks a part of a block and returns where it starts. */
+function _memRange(mem, off, bytes) {
+  if (!mem || typeof mem !== 'object') _memFail(309);
+  if (!_memIsAlive(mem)) _memFail(308);
+  if (bytes < 0) _memFail(301);
+  const offset = _memIndex(off);
+  if (offset < 0 || offset + bytes > _coerceMemoryView(mem).length) _memFail(300);
+  return offset;
 }
 
 function _memcopy(src, srcOff, bytes, dst, dstOff) {
+  const isMissing = (mem) => !mem || typeof mem !== 'object';
+  if (isMissing(src) || isMissing(dst)) _memFail(!isMissing(src) ? 311 : !isMissing(dst) ? 310 : 312);
+  const isSourceFreed = !_memIsAlive(src);
+  const isTargetFreed = !_memIsAlive(dst);
+  if (isSourceFreed || isTargetFreed) _memFail(!isTargetFreed ? 305 : !isSourceFreed ? 306 : 313);
+  const count = Math.trunc(Number(bytes) || 0);
+  if (count < 0) _memFail(301);
   const sourceView = _coerceMemoryView(src);
   const destinationView = _coerceMemoryView(dst);
-  const sourceOffset = Math.max(0, Math.trunc(Number(srcOff) || 0));
-  const destinationOffset = Math.max(0, Math.trunc(Number(dstOff) || 0));
-  const byteCount = Math.max(0, Math.trunc(Number(bytes) || 0));
-  const safeCount = Math.min(
-    byteCount,
-    Math.max(0, sourceView.length - sourceOffset),
-    Math.max(0, destinationView.length - destinationOffset),
-  );
+  const sourceOffset = _memIndex(srcOff);
+  const destinationOffset = _memIndex(dstOff);
+  const isSourceOut = sourceOffset < 0 || sourceOffset + count > sourceView.length;
+  const isTargetOut = destinationOffset < 0 || destinationOffset + count > destinationView.length;
+  if (isSourceOut || isTargetOut) _memFail(!isTargetOut ? 302 : !isSourceOut ? 303 : 304);
+  if (count === 0) return;
 
-  if (safeCount <= 0) return;
-
-  _loadMemoryBlock(src, sourceOffset, safeCount);
-  _loadMemoryBlock(dst, destinationOffset, safeCount);
-  const sourceEnd = sourceOffset + safeCount;
-  destinationView.set(sourceView.subarray(sourceOffset, sourceEnd), destinationOffset);
-  _syncMemoryBlock(dst, destinationOffset, safeCount);
+  _loadMemoryBlock(src, sourceOffset, count);
+  _loadMemoryBlock(dst, destinationOffset, count);
+  destinationView.set(sourceView.slice(sourceOffset, sourceOffset + count), destinationOffset);
+  _syncMemoryBlock(dst, destinationOffset, count);
 }
 
 function _memfill(mem, off, bytes, val, spec) {
+  const count = Math.trunc(Number(bytes) || 0);
+  const offset = _memRange(mem, off, count);
   const view = _coerceMemoryView(mem);
-  const offset = Math.max(0, Math.trunc(Number(off) || 0));
-  const byteCount = Math.max(0, Math.trunc(Number(bytes) || 0));
-  const pattern = spec
-    ? _binaryStringToBytes(_serializeTypedValue(val, spec))
-    : [_normalizeByte(val)];
+  // A number without AS fills every byte.
+  const pattern = spec ? _binaryStringToBytes(_serializeTypedValue(val, spec)) : [_normalizeByte(val)];
+  if (pattern.length === 0 || count === 0) return;
 
-  if (offset >= view.length || byteCount <= 0) return;
-
-  const end = Math.min(view.length, offset + byteCount);
-  _loadMemoryBlock(mem, offset, end - offset);
-  for (let index = offset; index < end; index++) {
-    view[index] = pattern[(index - offset) % pattern.length];
+  _loadMemoryBlock(mem, offset, count);
+  for (let index = 0; index < count; index++) {
+    view[offset + index] = pattern[index % pattern.length];
   }
-  _syncMemoryBlock(mem, offset, end - offset);
+  _syncMemoryBlock(mem, offset, count);
 }
 
 function _memread(mem, off, bytes) {
-  const view = _coerceMemoryView(mem);
-  const offset = Math.max(0, Math.trunc(Number(off) || 0));
-  const byteCount = Math.max(0, Math.trunc(Number(bytes) || 0));
-  if (offset >= view.length || byteCount <= 0) return '';
-  _loadMemoryBlock(mem, offset, byteCount);
-  return _bytesToBinaryString(
-    view.slice(offset, Math.min(view.length, offset + byteCount)),
-  );
+  const count = Math.max(0, Math.trunc(Number(bytes) || 0));
+  const offset = _memRange(mem, off, count);
+  _loadMemoryBlock(mem, offset, count);
+  return _bytesToBinaryString(_coerceMemoryView(mem).slice(offset, offset + count));
 }
 
 function _memwrite(mem, off, data) {
-  const view = _coerceMemoryView(mem);
-  const offset = Math.max(0, Math.trunc(Number(off) || 0));
   const payload = data instanceof Uint8Array ? data : _binaryStringToBytes(String(data ?? ''));
-  const safeCount = Math.min(
-    payload.length,
-    Math.max(0, view.length - offset),
-  );
-
-  if (offset >= view.length || safeCount <= 0) return;
-
-  _loadMemoryBlock(mem, offset, safeCount);
-  view.set(payload.subarray(0, safeCount), offset);
-  _syncMemoryBlock(mem, offset, safeCount);
+  const offset = _memRange(mem, off, payload.length);
+  if (payload.length === 0) return;
+  _loadMemoryBlock(mem, offset, payload.length);
+  _coerceMemoryView(mem).set(payload, offset);
+  _syncMemoryBlock(mem, offset, payload.length);
 }
 
 function _memget(mem, off, spec, sampleValue) {
@@ -1657,7 +2230,7 @@ function _defaultTypeFieldValue(spec) {
   if (!spec || typeof spec !== 'object') return 0;
 
   if (spec.kind === 'fixedString') {
-    return _fixedString('', spec.length);
+    return '\\0'.repeat(spec.length);
   }
 
   if (spec.kind === 'string') {
@@ -1667,6 +2240,8 @@ function _defaultTypeFieldValue(spec) {
   if (spec.kind === 'type') {
     return _createTypeInstance(spec.typeName);
   }
+
+  if (spec.kind === 'array') return _makeArray(() => _defaultTypeFieldValue(spec.element), ...spec.bounds);
 
   return 0;
 }
@@ -1761,6 +2336,11 @@ function _normalizeConversionType(typeName) {
 function _typedValueByteLength(spec) {
   if (!spec || typeof spec !== 'object') return null;
 
+  if (spec.kind === 'array') {
+    const size = _typedValueByteLength(spec.element);
+    return size == null ? null : size * _arraySpecCount(spec);
+  }
+
   if (spec.kind === 'fixedString') {
     return Math.max(0, Math.floor(Number(spec.length) || 0));
   }
@@ -1770,7 +2350,10 @@ function _typedValueByteLength(spec) {
   }
 
   if (spec.kind === 'scalar') {
-    switch (_normalizeConversionType(spec.typeName)) {
+    const typeName = _normalizeConversionType(spec.typeName);
+    const bits = /BIT (\\d+)$/.exec(typeName);
+    if (bits) return bits[1] > 32 ? 8 : bits[1] > 16 ? 4 : bits[1] > 8 ? 2 : 1;
+    switch (typeName) {
       case 'BIT':
       case 'BYTE':
       case '_BIT':
@@ -1785,15 +2368,13 @@ function _typedValueByteLength(spec) {
       case 'UNSIGNED LONG':
       case 'SINGLE':
         return 4;
-      case 'DOUBLE':
       case 'FLOAT':
-      case '_FLOAT':
-      case '_INTEGER64':
+        return 32;
+      case 'MEM':
+        return 56;
+      case 'DOUBLE':
       case 'INTEGER64':
       case 'OFFSET':
-      case '_OFFSET':
-      case 'MEM':
-      case '_MEM':
       case 'UNSIGNED':
       case '_UNSIGNED':
       case 'ANY':
@@ -1817,12 +2398,37 @@ function _typedValueByteLength(spec) {
   return null;
 }
 
+/** How many elements an array inside a TYPE has. */
+function _arraySpecCount(spec) {
+  return spec.bounds.reduce((total, bound) => total * (bound.upper - bound.lower + 1), 1);
+}
+
+/** Calls \`visit\` for each element of such an array, the first index fastest. */
+function _eachArrayElement(array, bounds, visit) {
+  const walk = (dimension, indices) => {
+    if (dimension < 0) {
+      const parent = indices.slice(0, -1).reduce((items, index) => items[index], array);
+      visit(parent, indices[indices.length - 1]);
+      return;
+    }
+    for (let index = bounds[dimension].lower; index <= bounds[dimension].upper; index++) {
+      walk(dimension - 1, [index, ...indices]);
+    }
+  };
+  walk(bounds.length - 1, []);
+}
+
 function _serializeScalarValue(typeName, value) {
   const normalizedType = _normalizeConversionType(typeName);
   const width = _typedValueByteLength({ kind: 'scalar', typeName: normalizedType }) || 8;
   const buffer = new ArrayBuffer(width);
   const view = new DataView(buffer);
   const numericValue = Number(_coerceScalarValue(normalizedType, value)) || 0;
+
+  if (normalizedType.includes('BIT ')) {
+    new Uint8Array(buffer).set(_bigIntBytes(_coerceScalarValue(normalizedType, value), width));
+    return _bytesToBinaryString(new Uint8Array(buffer));
+  }
 
   switch (normalizedType) {
     case 'BIT':
@@ -1852,15 +2458,16 @@ function _serializeScalarValue(typeName, value) {
       }
       view.setFloat64(0, numericValue, true);
       break;
-    case 'DOUBLE':
     case 'FLOAT':
-    case '_FLOAT':
+      // An 80-bit number of the processor, in 32 bytes.
+      _writeExtended(view, numericValue);
+      break;
     case 'OFFSET':
-    case '_OFFSET':
+      view.setBigInt64(0, BigInt(Math.trunc(numericValue)), true);
+      break;
+    case 'DOUBLE':
     case 'MEM':
-    case '_MEM':
     case 'UNSIGNED':
-    case '_UNSIGNED':
     case 'ANY':
     default:
       view.setFloat64(0, numericValue, true);
@@ -1870,11 +2477,36 @@ function _serializeScalarValue(typeName, value) {
   return _bytesToBinaryString(new Uint8Array(buffer));
 }
 
+function _bigIntBytes(value, count) {
+  const bits = BigInt.asUintN(64, BigInt(value));
+  return Array.from({ length: count }, (_item, index) => Number((bits >> BigInt(index * 8)) & 255n));
+}
+
+function _writeExtended(view, number) {
+  if (number === 0) return;
+  const double = new DataView(new ArrayBuffer(8));
+  double.setFloat64(0, number);
+  const bits = double.getBigUint64(0);
+  const exponent = Number((bits >> 52n) & 2047n);
+  view.setBigUint64(0, (1n << 63n) | ((bits & 0xFFFFFFFFFFFFFn) << 11n), true);
+  view.setUint16(8, (number < 0 ? 32768 : 0) + exponent - 1023 + 16383, true);
+}
+
+function _readExtended(view) {
+  const mantissa = view.getBigUint64(0, true);
+  const head = view.getUint16(8, true);
+  return (head & 32768 ? -1 : 1) * Number(mantissa) * 2 ** ((head & 32767) - 16383 - 63);
+}
+
 function _deserializeScalarValue(typeName, data) {
   const normalizedType = _normalizeConversionType(typeName);
   const width = _typedValueByteLength({ kind: 'scalar', typeName: normalizedType }) || 8;
   const bytes = _binaryStringToBytes(data, width);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (normalizedType.includes('BIT ')) {
+    const bits = bytes.reduceRight((total, byte) => (total << 8n) | BigInt(byte), 0n);
+    return _coerceScalarValue(normalizedType, bits);
+  }
 
   switch (normalizedType) {
     case 'BIT':
@@ -1902,15 +2534,13 @@ function _deserializeScalarValue(typeName, data) {
         return _qbPlainInteger(view.getBigInt64(0, true));
       }
       return view.getFloat64(0, true);
-    case 'DOUBLE':
     case 'FLOAT':
-    case '_FLOAT':
+      return width >= 10 ? _readExtended(view) : view.getFloat64(0, true);
     case 'OFFSET':
-    case '_OFFSET':
+      return Number(view.getBigInt64(0, true));
+    case 'DOUBLE':
     case 'MEM':
-    case '_MEM':
     case 'UNSIGNED':
-    case '_UNSIGNED':
     case 'ANY':
     default:
       return view.getFloat64(0, true);
@@ -1926,7 +2556,7 @@ function _serializeTypedValue(value, spec) {
     return _fixedString(value, spec.length);
   }
 
-  if (spec.kind === 'string') {
+  if (spec.kind === 'string' || spec.kind === 'bytes') {
     return String(value ?? '');
   }
 
@@ -1944,6 +2574,14 @@ function _serializeTypedValue(value, spec) {
     return Object.keys(typeSpec)
       .map((fieldName) => _serializeTypedValue(source[fieldName], typeSpec[fieldName]))
       .join('');
+  }
+
+  if (spec.kind === 'array') {
+    const parts = [];
+    _eachArrayElement(value, spec.bounds, (items, index) => {
+      parts.push(_serializeTypedValue(items[index], spec.element));
+    });
+    return parts.join('');
   }
 
   return String(value ?? '');
@@ -1987,6 +2625,17 @@ function _deserializeTypedValue(data, spec) {
     return _createTypeInstance(spec.typeName, values);
   }
 
+  if (spec.kind === 'array') {
+    const array = _defaultTypeFieldValue(spec);
+    const size = _typedValueByteLength(spec.element) ?? 0;
+    let offset = 0;
+    _eachArrayElement(array, spec.bounds, (items, index) => {
+      items[index] = _deserializeTypedValue(String(data ?? '').slice(offset, offset + size), spec.element);
+      offset += size;
+    });
+    return array;
+  }
+
   return String(data ?? '');
 }
 
@@ -2006,48 +2655,36 @@ function _mkd$(value) {
   return _serializeScalarValue('DOUBLE', value);
 }
 
+/** CVI and its family need all bytes of the number. */
+function _convertBytes(typeName, data) {
+  if (String(data).length < _typedValueByteLength({ kind: 'scalar', typeName })) {
+    throw _qbMakeRuntimeError(5, undefined, _currentSourceLine);
+  }
+  return _deserializeScalarValue(typeName, data);
+}
+
 function _cvi(data) {
-  return _deserializeScalarValue('INTEGER', data);
+  return _convertBytes('INTEGER', data);
 }
 
 function _cvl(data) {
-  return _deserializeScalarValue('LONG', data);
+  return _convertBytes('LONG', data);
 }
 
 function _cvs(data) {
-  return _deserializeScalarValue('SINGLE', data);
+  return _convertBytes('SINGLE', data);
 }
 
 function _cvd(data) {
-  return _deserializeScalarValue('DOUBLE', data);
+  return _convertBytes('DOUBLE', data);
 }
 
 function _mk$(typeName, value) {
-  switch (_normalizeConversionType(typeName)) {
-    case 'INTEGER':
-      return _mki$(value);
-    case 'LONG':
-      return _mkl$(value);
-    case 'DOUBLE':
-      return _mkd$(value);
-    case 'SINGLE':
-    default:
-      return _mks$(value);
-  }
+  return _serializeScalarValue(typeName, value);
 }
 
 function _cv(typeName, data) {
-  switch (_normalizeConversionType(typeName)) {
-    case 'INTEGER':
-      return _cvi(data);
-    case 'LONG':
-      return _cvl(data);
-    case 'DOUBLE':
-      return _cvd(data);
-    case 'SINGLE':
-    default:
-      return _cvs(data);
-  }
+  return _convertBytes(_normalizeConversionType(typeName), data);
 }
 
 const _QB_ARRAY_BOUNDS = Symbol('qbArrayBounds');
@@ -2114,13 +2751,10 @@ function _coerceArrayIndex(index) {
   return Math.trunc(numeric);
 }
 
-function _autoArrayDescriptor(optionBase, index) {
+function _autoArrayDescriptor(optionBase) {
   const base = _coerceArrayIndex(optionBase);
-  const target = _coerceArrayIndex(index);
-  return {
-    lower: Math.min(base, target),
-    upper: Math.max(base, target),
-  };
+  // An array without DIM has the elements up to 10.
+  return { lower: base, upper: 10 };
 }
 
 function _makeArrayRecursive(init, dims, depth) {
@@ -2157,7 +2791,7 @@ function _makeArray(init, ...dims) {
 
 function _mergeArrayDescriptors(bounds, optionBase, indices) {
   return indices.map((index, depth) => {
-    const fallback = _autoArrayDescriptor(optionBase, index);
+    const fallback = _autoArrayDescriptor(optionBase);
     const current = Array.isArray(bounds) ? bounds[depth] : null;
     if (!current) {
       return fallback;
@@ -2202,8 +2836,34 @@ function _resizeArrayToBounds(source, init, ...dims) {
   return next;
 }
 
+/** REDIM _PRESERVE keeps the order of the elements, also with new bounds. */
 function _redimArrayPreserve(source, init, ...dims) {
-  return _resizeArrayToBounds(source, init, ...dims);
+  const next = _makeArray(init, ...dims);
+  const copy = (from, to) => {
+    const fromHead = _arrayBounds(from)?.[0];
+    const toHead = _arrayBounds(to)?.[0];
+    if (!fromHead || !toHead) return;
+    const count = Math.min(fromHead.upper - fromHead.lower, toHead.upper - toHead.lower);
+    for (let index = 0; index <= count; index++) {
+      const value = from[fromHead.lower + index];
+      if (Array.isArray(value) && Array.isArray(to[toHead.lower + index])) copy(value, to[toHead.lower + index]);
+      else if (value !== undefined) to[toHead.lower + index] = value;
+    }
+  };
+  if (Array.isArray(source)) copy(source, next);
+  return next;
+}
+
+// REDIM of an array that a SUB may have as a parameter: the array itself gets
+// the new elements, as every name of it has to see them.
+function _redimInPlace(array, next) {
+  if (!Array.isArray(array) || array === next) return next;
+  const bounds = _arrayBounds(array);
+  for (let index = bounds ? bounds[0].lower : 0; index < 0; index++) delete array[index];
+  array.length = 0;
+  const own = _arrayBounds(next);
+  if (own) for (let index = own[0].lower; index <= own[0].upper; index++) array[index] = next[index];
+  return _setArrayBounds(array, own);
 }
 
 function _autodimArray(init, optionBase, ...indices) {
@@ -2215,6 +2875,10 @@ function _autodimArray(init, optionBase, ...indices) {
 }
 
 function _ensureAutoArrayBounds(source, init, optionBase, ...indices) {
+  if (Array.isArray(source) && _arrayBounds(source).length === indices.length) {
+    _qbAssertArrayPath(source, ...indices);
+    return source;
+  }
   return _resizeArrayToBounds(
     source,
     init,
@@ -2257,6 +2921,24 @@ function _eraseArray(value, initial = 0) {
   return value;
 }
 
+/** CLEAR: the array keeps its size and loses its values. */
+function _clearArray(value) {
+  const clear = (item) => {
+    if (typeof item === 'string') return '';
+    if (typeof item === 'bigint') return 0n;
+    if (Array.isArray(item)) {
+      for (const key of Object.keys(item)) item[key] = clear(item[key]);
+      return item;
+    }
+    if (item && typeof item === 'object') {
+      for (const key of Object.keys(item)) item[key] = clear(item[key]);
+      return item;
+    }
+    return 0;
+  };
+  return clear(value);
+}
+
 function _lbound(arr, dim) {
   return _arrayBoundsForDimension(arr, dim).lower;
 }
@@ -2272,22 +2954,22 @@ let _cursorRow = 1, _cursorCol = 1;
     if (this.target === 'node') {
       this.output.push(`
 function _locate(row, col) {
-  _cursorRow = row;
-  _cursorCol = col;
-  if (typeof process !== 'undefined' && process.stdout?.write) {
-    process.stdout.write(\`\\x1b[\${row};\${col}H\`);
-  }
+  if (_runtime.locate?.(row, col)) return;
+  if (row === undefined && col === undefined) return;
+  _cursorRow = row ?? _cursorRow;
+  _cursorCol = col ?? _cursorCol;
+  process.stdout.write(\`\\x1b[\${_cursorRow};\${_cursorCol}H\`);
 }
 
 function _color(fg, bg) {
+  if (_runtime.color?.(fg, bg)) return;
   const colors = [0, 12, 10, 14, 9, 13, 11, 7, 8, 12, 10, 14, 9, 13, 11, 15];
-  if (typeof process !== 'undefined' && process.stdout?.write) {
-    const ansiFg = colors[fg % 16] || 7;
-    const ansiBg = colors[bg % 16] || 0;
-    process.stdout.write(\`\\x1b[38;5;\${ansiFg}m\\x1b[48;5;\${ansiBg}m\`);
-  }
+  const ansiFg = colors[fg % 16] || 7;
+  const ansiBg = colors[bg % 16] || 0;
+  process.stdout.write(\`\\x1b[38;5;\${ansiFg}m\\x1b[48;5;\${ansiBg}m\`);
 }
 
+const _play = () => {}; // a terminal has no notes
 const _beep = () => _sound(800, 1.82); // Standard BEEP: 800Hz, ~100ms
 
 // High-performance cross-platform sound implementation
@@ -2397,10 +3079,11 @@ function _sound(freq, duration) {
 
     this.output.push(`
 const _DATA = [${this.dataValues.join(', ')}];
+const _QUOTED_DATA = new Set([${this.quotedData.join(', ')}]);
 let _DATA_PTR = 0;
 
 function _read() {
-  if (_DATA_PTR >= _DATA.length) throw new Error("Out of DATA");
+  if (_DATA_PTR >= _DATA.length) throw _qbMakeRuntimeError(4, undefined, _currentSourceLine);
   return _DATA[_DATA_PTR++];
 }
 
@@ -2408,87 +3091,71 @@ function _restore(index = 0) {
   _DATA_PTR = index;
 }
 
-// Random number generator with seeding support
-let _rndSeed = Date.now();
-function _randomize(seed) {
-  _rndSeed = seed !== undefined ? seed : Date.now();
+// RND of QB64: the same numbers for the same RANDOMIZE.
+const _RND_START = 0x50000;
+let _rndSeed = _RND_START;
+function _rndBits(value, isDouble) {
+  const view = new DataView(new ArrayBuffer(8));
+  if (isDouble) view.setFloat64(0, value);
+  else view.setFloat32(0, value);
+  return view.getUint32(0);
 }
-function _rnd() {
-  _rndSeed = (_rndSeed * 9301 + 49297) % 233280;
-  return _rndSeed / 233280;
+function _randomize(value, isUsing) {
+  if (value === undefined) value = (Date.now() / 1000) % 86400;
+  const bits = _rndBits(_qbNumber(value), true);
+  const low = (isUsing ? _RND_START : _rndSeed) & 0xFF;
+  _rndSeed = (((bits ^ (bits >>> 16)) & 0xFFFF) << 8) | low;
+}
+function _rnd(value) {
+  const number = value === undefined ? 1 : _qbNumber(value);
+  if (number < 0) {
+    const bits = _rndBits(number, false);
+    _rndSeed = (bits & 0xFFFFFF) + (bits >>> 24);
+  }
+  if (number !== 0) _rndSeed = Number((BigInt(_rndSeed) * 16598013n + 12820163n) & 0xFFFFFFn);
+  return _rndSeed / 0x1000000;
 }
 `);
 
     // Screen/Width stubs - only for Node.js (web has them from runtime)
     if (this.target === 'node') {
       this.output.push(`
-// Safe cross-environment runtime reference (Node.js / pkg)
+// The screen of a program that draws; see _xTerminalScreen.
 const _runtime = (typeof globalThis !== 'undefined' && globalThis.runtime) ? globalThis.runtime
                : (typeof window   !== 'undefined' && window.runtime)       ? window.runtime
+               : typeof _xTerminalScreen === 'function' ? _xTerminalScreen()
                : {};
-
-// Screen mode (stub)
-let _screenMode = 0;
-function _screen(mode) {
-  _screenMode = mode;
-}
-
-// Width (stub)
-let _screenWidth = 80, _screenHeight = 25;
-function _width(cols, rows) {
-  _screenWidth = cols;
-  _screenHeight = rows || 25;
-}
-
-// Graphics compatibility layer for packaged console executables.
-// The internal compiler currently targets a Node.js console runtime, so
-// graphics commands are treated as no-ops instead of crashing the program.
-const _graphicsPixels = new Map();
-let _graphicsCursorX = 0, _graphicsCursorY = 0;
-function _graphicsPixelKey(x, y) {
-  return Math.trunc(Number(x) || 0) + ',' + Math.trunc(Number(y) || 0);
-}
-async function _pset(x, y, c, isStep) {
-  const absX = Math.trunc((isStep ? _graphicsCursorX : 0) + (Number(x) || 0));
-  const absY = Math.trunc((isStep ? _graphicsCursorY : 0) + (Number(y) || 0));
-  _graphicsPixels.set(_graphicsPixelKey(absX, absY), c === undefined ? 7 : Math.trunc(Number(c) || 0));
-  _graphicsCursorX = absX;
-  _graphicsCursorY = absY;
-}
-async function _preset(x, y, c, isStep) {
-  const absX = Math.trunc((isStep ? _graphicsCursorX : 0) + (Number(x) || 0));
-  const absY = Math.trunc((isStep ? _graphicsCursorY : 0) + (Number(y) || 0));
-  _graphicsPixels.set(_graphicsPixelKey(absX, absY), c === undefined ? 0 : Math.trunc(Number(c) || 0));
-  _graphicsCursorX = absX;
-  _graphicsCursorY = absY;
-}
-function _point(x, y) {
-  if (y === undefined) {
-    const selector = Math.trunc(Number(x) || 0);
-    if (selector === 0) return _graphicsCursorX;
-    if (selector === 1) return _graphicsCursorY;
-    return 0;
-  }
-  return _graphicsPixels.get(_graphicsPixelKey(x, y)) ?? 0;
-}
-async function _line() {}
-async function _circle() {}
-async function _get() {}
-async function _put() {}
-async function _draw() {}
-function _paint() {}
-function _view() {}
-function _viewPrint() {}
-function _window() {}
-function _palette() {}
-function _paletteUsing() {}
-function _pcopy() {}
-function _fullscreen() {}
-function _dest() {}
-function _source() {}
-function _font() {}
-function _setAlpha() {}
-function _clearColor() {}
+const _mouseinput = _runtime.mouseinput || (() => 0);
+const _mousex = _runtime.mousex || (() => 0);
+const _mousey = _runtime.mousey || (() => 0);
+const _mousebutton = _runtime.mousebutton || (() => 0);
+const _screen = _runtime.screen || (() => {});
+const _width = _runtime.width || (() => {});
+const _pset = _runtime.pset || (() => {});
+const _preset = _runtime.preset || (() => {});
+const _point = _runtime.point || (() => 0);
+const _line = _runtime.line || (() => {});
+const _circle = _runtime.circle || (() => {});
+const _get = _runtime.get || (() => {});
+const _put = _runtime.put || (() => {});
+const _draw = _runtime.draw || (() => {});
+const _paint = _runtime.paint || (() => {});
+const _view = _runtime.view || (() => {});
+const _viewPrint = _runtime.viewPrint || (() => {});
+const _window = _runtime.window || (() => {});
+const _palette = _runtime.palette || (() => {});
+const _paletteUsing = _runtime.paletteUsing || (() => {});
+const _pcopy = _runtime.pcopy || (() => {});
+const _fullscreen = () => {};
+const _dest = _runtime.dest || (() => {});
+const _source = _runtime.source || (() => {});
+const _font = _runtime.font || (() => {});
+const _setAlpha = _runtime.setAlpha || (() => {});
+const _clearColor = _runtime.clearColor || (() => {});
+const _controlchr = _runtime.getControlchr || (() => 0);
+const _FONTWIDTH = _runtime.fontwidth || (() => 8);
+const _FONTHEIGHT = _runtime.fontheight || (() => 16);
+const _LOADFONT = _runtime.loadfont || (() => 0);
 `);
     }
 
@@ -2507,315 +3174,10 @@ function INKEY() {
 }
 
 // File and system helpers
-const _fileHandles = Object.create(null);
-const _virtualFiles = Object.create(null);
-const _virtualDirectories = new Set([
-  ${this.target === 'node' ? 'process.cwd()' : '"/"'},
-]);
-const _lockState = new Map();
-let _nextFileNum = 1;
-let _currentDir = ${this.target === 'node' ? 'process.cwd()' : '"/"'};
-const _startDir = _currentDir;
-let _dirSearchPattern = null;
-let _dirSearchMatches = [];
-let _dirSearchIndex = 0;
-
-const _openFunc = typeof _runtime.open === 'function' ? _runtime.open.bind(_runtime) : null;
-const _closeFunc = typeof _runtime.close === 'function' ? _runtime.close.bind(_runtime) : null;
-const _printFileFunc = typeof _runtime.printFile === 'function' ? _runtime.printFile.bind(_runtime) : null;
-const _inputFileLineFunc = typeof _runtime.inputFileLine === 'function'
-  ? _runtime.inputFileLine.bind(_runtime)
-  : (typeof _runtime.inputFile === 'function' ? _runtime.inputFile.bind(_runtime) : null);
-const _inputFileTokenFunc = typeof _runtime.inputFileToken === 'function'
-  ? _runtime.inputFileToken.bind(_runtime)
-  : null;
-const _inputFileCharsFunc = typeof _runtime.inputFileChars === 'function'
-  ? _runtime.inputFileChars.bind(_runtime)
-  : null;
-const _writeFileFunc = typeof _runtime.writeFile === 'function' ? _runtime.writeFile.bind(_runtime) : null;
-const _seekFunc = typeof _runtime.seek === 'function' ? _runtime.seek.bind(_runtime) : null;
-const _renameFunc = typeof _runtime.rename === 'function' ? _runtime.rename.bind(_runtime) : null;
-const _killFunc = typeof _runtime.kill === 'function' ? _runtime.kill.bind(_runtime) : null;
-const _mkdirFunc = typeof _runtime.mkdir === 'function' ? _runtime.mkdir.bind(_runtime) : null;
-const _rmdirFunc = typeof _runtime.rmdir === 'function' ? _runtime.rmdir.bind(_runtime) : null;
-const _chdirFunc = typeof _runtime.chdir === 'function' ? _runtime.chdir.bind(_runtime) : null;
-const _filesFunc = typeof _runtime.files === 'function' ? _runtime.files.bind(_runtime) : null;
-const _lockFunc = typeof _runtime.lock === 'function' ? _runtime.lock.bind(_runtime) : null;
-const _unlockFunc = typeof _runtime.unlock === 'function' ? _runtime.unlock.bind(_runtime) : null;
-const _resetFilesFunc = typeof _runtime.resetFiles === 'function' ? _runtime.resetFiles.bind(_runtime) : null;
-const _fileExistsFunc = typeof _runtime.fileexists === 'function' ? _runtime.fileexists.bind(_runtime) : null;
-const _dirExistsFunc = typeof _runtime.direxists === 'function' ? _runtime.direxists.bind(_runtime) : null;
-const _dirFunc = typeof _runtime['dir$'] === 'function' ? _runtime['dir$'].bind(_runtime) : null;
-const _cwdFunc = typeof _runtime['cwd$'] === 'function' ? _runtime['cwd$'].bind(_runtime) : null;
-const _startDirFunc = typeof _runtime['startdir$'] === 'function' ? _runtime['startdir$'].bind(_runtime) : null;
+${fileRuntime(this.target)}
 const _commandFunc = typeof _runtime['command$'] === 'function' ? _runtime['command$'].bind(_runtime) : null;
 const _environFunc = typeof _runtime['environ$'] === 'function' ? _runtime['environ$'].bind(_runtime) : null;
-const _lofFunc = typeof _runtime.lof === 'function' ? _runtime.lof.bind(_runtime) : null;
-const _locFunc = typeof _runtime.loc === 'function' ? _runtime.loc.bind(_runtime) : null;
-const _eofFunc = typeof _runtime.eof === 'function' ? _runtime.eof.bind(_runtime) : null;
 const _shellFunc = typeof _runtime.shell === 'function' ? _runtime.shell.bind(_runtime) : null;
-const _fieldFunc = typeof _runtime.field === 'function' ? _runtime.field.bind(_runtime) : null;
-const _putFileValueFunc = typeof _runtime.putFileValue === 'function' ? _runtime.putFileValue.bind(_runtime) : null;
-const _getFileValueFunc = typeof _runtime.getFileValue === 'function' ? _runtime.getFileValue.bind(_runtime) : null;
-const _getFileFieldsFunc = typeof _runtime.getFileFields === 'function' ? _runtime.getFileFields.bind(_runtime) : null;
-
-function _lset(value, length) {
-  const width = Math.max(0, Math.floor(Number(length) || 0));
-  return String(value ?? '').padEnd(width).slice(0, width);
-}
-
-function _rset(value, length) {
-  const width = Math.max(0, Math.floor(Number(length) || 0));
-  if (width === 0) return '';
-  return String(value ?? '').padStart(width).slice(-width);
-}
-
-function _coerceFileNumber(filenum) {
-  const numeric = Math.floor(Number(filenum));
-  if (!Number.isFinite(numeric) || numeric < 1) {
-    throw _qbMakeRuntimeError(64, undefined, _currentSourceLine);
-  }
-  return numeric;
-}
-
-function _normalizeBasicPath(filename) {
-  const rawName = String(filename ?? '').trim();
-  if (!rawName) return '';
-  ${this.target === 'node'
-    ? 'return _nodePath.resolve(_currentDir, rawName);'
-    : `const baseDir = String(_currentDir || '/').replace(/\\\\/g, '/');
-  const combined = rawName.startsWith('/')
-    ? rawName
-    : (baseDir.endsWith('/') ? baseDir : baseDir + '/') + rawName;
-  const parts = combined.replace(/\\\\/g, '/').split('/');
-  const normalized = [];
-  for (const part of parts) {
-    if (!part || part === '.') continue;
-    if (part === '..') {
-      normalized.pop();
-    } else {
-      normalized.push(part);
-    }
-  }
-  return '/' + normalized.join('/');`}
-}
-
-function _wildcardToRegex(spec) {
-  const pattern = String(spec ?? '*');
-  const escaped = pattern.replace(/[.+^$()|[\\]{}\\\\]/g, '\\\\$&');
-  return new RegExp(
-    '^' +
-      escaped
-        .replace(/\\*/g, '.*')
-        .replace(/\\?/g, '.') +
-      '$',
-    'i',
-  );
-}
-
-function _trackVirtualDirectories(filename) {
-  if (${this.target === 'node' ? 'true' : 'false'}) {
-    return;
-  }
-  const normalized = _normalizeBasicPath(filename);
-  const parts = normalized.split('/').filter(Boolean);
-  let current = '';
-  _virtualDirectories.add('/');
-  for (let i = 0; i < parts.length - 1; i++) {
-    current += '/' + parts[i];
-    _virtualDirectories.add(current);
-  }
-}
-
-function _readFallbackFile(filename) {
-  const normalized = _normalizeBasicPath(filename);
-  ${this.target === 'node'
-    ? `if (!_nodeFs.existsSync(normalized)) return '';
-  return _nodeFs.readFileSync(normalized, 'utf8');`
-    : 'return _virtualFiles[normalized] ?? \'\';'}
-}
-
-function _writeFallbackFile(filename, content) {
-  const normalized = _normalizeBasicPath(filename);
-  ${this.target === 'node'
-    ? `_nodeFs.mkdirSync(_nodePath.dirname(normalized), { recursive: true });
-  _nodeFs.writeFileSync(normalized, String(content ?? ''), 'utf8');`
-    : `_trackVirtualDirectories(normalized);
-  _virtualFiles[normalized] = String(content ?? '');`}
-}
-
-function _deleteFallbackFile(filename) {
-  const normalized = _normalizeBasicPath(filename);
-  ${this.target === 'node'
-    ? `if (_nodeFs.existsSync(normalized)) {
-    _nodeFs.unlinkSync(normalized);
-  }`
-    : 'delete _virtualFiles[normalized];'}
-}
-
-function _renameFallbackFile(oldName, newName) {
-  const currentName = _normalizeBasicPath(oldName);
-  const nextName = _normalizeBasicPath(newName);
-  if (!currentName || !nextName) return;
-  ${this.target === 'node'
-    ? `if (!_nodeFs.existsSync(currentName)) return;
-  _nodeFs.mkdirSync(_nodePath.dirname(nextName), { recursive: true });
-  _nodeFs.renameSync(currentName, nextName);`
-    : `if (!Object.prototype.hasOwnProperty.call(_virtualFiles, currentName)) return;
-  _trackVirtualDirectories(nextName);
-  _virtualFiles[nextName] = _virtualFiles[currentName];
-  delete _virtualFiles[currentName];`}
-}
-
-function _fallbackFileExists(filename) {
-  const normalized = _normalizeBasicPath(filename);
-  ${this.target === 'node'
-    ? 'return _nodeFs.existsSync(normalized) && _nodeFs.statSync(normalized).isFile();'
-    : 'return Object.prototype.hasOwnProperty.call(_virtualFiles, normalized);'}
-}
-
-function _fallbackDirExists(dirname) {
-  const normalized = _normalizeBasicPath(dirname);
-  ${this.target === 'node'
-    ? 'return _nodeFs.existsSync(normalized) && _nodeFs.statSync(normalized).isDirectory();'
-    : 'return _virtualDirectories.has(normalized);'}
-}
-
-function _fallbackMkdir(dirname) {
-  const normalized = _normalizeBasicPath(dirname);
-  if (!normalized) return;
-  ${this.target === 'node'
-    ? '_nodeFs.mkdirSync(normalized, { recursive: true });'
-    : '_virtualDirectories.add(normalized);'}
-}
-
-function _fallbackRmdir(dirname) {
-  const normalized = _normalizeBasicPath(dirname);
-  if (!normalized) return;
-  ${this.target === 'node'
-    ? `if (_nodeFs.existsSync(normalized)) {
-    _nodeFs.rmdirSync(normalized);
-  }`
-    : '_virtualDirectories.delete(normalized);'}
-}
-
-function _listFallbackFiles(spec) {
-  const regex = _wildcardToRegex(spec && String(spec).trim().length > 0 ? spec : '*');
-  ${this.target === 'node'
-    ? `let names = [];
-  if (_nodeFs.existsSync(_currentDir)) {
-    names = _nodeFs.readdirSync(_currentDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => entry.name);
-  }
-  return names.filter((name) => regex.test(name)).sort((left, right) => left.localeCompare(right));`
-    : `const prefix = _currentDir === '/' ? '/' : _currentDir + '/';
-  return Object.keys(_virtualFiles)
-    .filter((name) => name.startsWith(prefix))
-    .map((name) => name.slice(prefix.length))
-    .filter((name) => name.length > 0 && !name.includes('/'))
-    .filter((name) => regex.test(name))
-    .sort((left, right) => left.localeCompare(right));`}
-}
-
-function _getFileHandle(filenum) {
-  return _fileHandles[_coerceFileNumber(filenum)] || null;
-}
-
-function _syncFileHandle(handle) {
-  if (!handle) return;
-  const length = String(handle.data ?? '').length;
-  handle.pos = Math.max(0, Math.min(Math.floor(Number(handle.pos) || 0), length));
-  handle.eof = handle.pos >= length;
-}
-
-function _skipInputSeparators(handle) {
-  const data = String(handle.data ?? '');
-  while (handle.pos < data.length) {
-    const ch = data[handle.pos];
-    if (ch === ' ' || ch === '\\t' || ch === '\\r' || ch === '\\n' || ch === ',') {
-      handle.pos++;
-    } else {
-      break;
-    }
-  }
-}
-
-function _freefile() {
-  let candidate = 1;
-  while (_fileHandles[candidate]) {
-    candidate++;
-    if (candidate > 255) {
-      throw _qbMakeRuntimeError(67, undefined, _currentSourceLine);
-    }
-  }
-  _nextFileNum = Math.max(_nextFileNum, candidate + 1);
-  return candidate;
-}
-
-function _eof(filenum) {
-  try {
-    if (_eofFunc) return _eofFunc(filenum) ? -1 : 0;
-    const handle = _getFileHandle(filenum);
-    return !handle || handle.eof ? -1 : 0;
-  } catch (e) {
-    return -1;
-  }
-}
-
-function _lof(filenum) {
-  try {
-    if (_lofFunc) return Number(_lofFunc(filenum)) || 0;
-    const handle = _getFileHandle(filenum);
-    return handle ? String(handle.data ?? '').length : 0;
-  } catch (e) {
-    return 0;
-  }
-}
-
-function _loc(filenum) {
-  try {
-    if (_locFunc) return Number(_locFunc(filenum)) || 0;
-    const handle = _getFileHandle(filenum);
-    return handle ? handle.pos : 0;
-  } catch (e) {
-    return 0;
-  }
-}
-
-function _fileexists(filename) {
-  try {
-    if (!filename) return 0;
-    return (_fileExistsFunc ? _fileExistsFunc(filename) : _fallbackFileExists(filename)) ? -1 : 0;
-  } catch (e) {
-    return 0;
-  }
-}
-
-function _direxists(dirname) {
-  try {
-    if (!dirname) return 0;
-    return (_dirExistsFunc ? _dirExistsFunc(dirname) : _fallbackDirExists(dirname)) ? -1 : 0;
-  } catch (e) {
-    return 0;
-  }
-}
-
-function _cwd$() {
-  try {
-    return _cwdFunc ? String(_cwdFunc()) : String(_currentDir || '/');
-  } catch (e) {
-    return '/';
-  }
-}
-
-function _startdir$() {
-  try {
-    return _startDirFunc ? String(_startDirFunc()) : String(_startDir || '/');
-  } catch (e) {
-    return '/';
-  }
-}
 
 function _command$() {
   try {
@@ -2828,908 +3190,24 @@ function _command$() {
   }
 }
 
+// The environment of the program; the CRT starts with an empty one.
+const _environment = ${this.target === 'node' ? 'process.env' : '{}'};
 function _environ$(key) {
-  try {
-    if (_environFunc) return String(_environFunc(key));
-    ${this.target === 'node'
-      ? 'return process.env ? process.env[String(key)] || "" : "";'
-      : 'return "";'}
-  } catch (e) {
-    return "";
-  }
-}
-
-function _dir$(spec) {
-  try {
-    if (_dirFunc) {
-      if (spec === undefined) return String(_dirFunc());
-      return String(_dirFunc(spec));
-    }
-
-    if (spec !== undefined && String(spec).length > 0) {
-      _dirSearchPattern = String(spec);
-      _dirSearchMatches = _listFallbackFiles(_dirSearchPattern);
-      _dirSearchIndex = 0;
-    } else if (_dirSearchPattern == null) {
-      return '';
-    }
-
-    if (_dirSearchIndex >= _dirSearchMatches.length) {
-      return '';
-    }
-
-    const next = _dirSearchMatches[_dirSearchIndex];
-    _dirSearchIndex++;
-    return next || '';
-  } catch (e) {
-    return '';
-  }
-}
-
-function _normalizeFileAccess(mode, access) {
-  const explicit = access === undefined || access === null
-    ? ''
-    : String(access).toUpperCase().trim();
-
-  if (explicit === 'READ' || explicit === 'WRITE' || explicit === 'READ WRITE') {
-    return explicit;
-  }
-
-  if (mode === 'INPUT') return 'READ';
-  if (mode === 'OUTPUT' || mode === 'APPEND') return 'WRITE';
-  return 'READ WRITE';
-}
-
-function _assertFileReadable(handle) {
-  if (!handle) {
-    throw _qbMakeRuntimeError(52, undefined, _currentSourceLine);
-  }
-
-  if (handle.access === 'WRITE') {
-    throw _qbMakeRuntimeError(54, undefined, _currentSourceLine);
-  }
-}
-
-function _assertFileWritable(handle) {
-  if (!handle) {
-    throw _qbMakeRuntimeError(52, undefined, _currentSourceLine);
-  }
-
-  if (handle.access === 'READ') {
-    throw _qbMakeRuntimeError(54, undefined, _currentSourceLine);
-  }
-}
-
-function _normalizeLockMode(mode) {
-  const normalized = mode === undefined || mode === null
-    ? 'READ WRITE'
-    : String(mode).toUpperCase().trim();
-
-  if (normalized === 'READ' || normalized === 'WRITE' || normalized === 'READ WRITE') {
-    return normalized;
-  }
-
-  return 'READ WRITE';
-}
-
-function _lockBlocksOperation(lockMode, operation) {
-  const normalized = _normalizeLockMode(lockMode);
-  return normalized === 'READ WRITE' || (operation === 'read' ? normalized === 'READ' : normalized === 'WRITE');
-}
-
-function _getFileLockEntries(filename) {
-  const key = String(filename ?? '');
-  if (!_lockState.has(key)) {
-    _lockState.set(key, []);
-  }
-  return _lockState.get(key);
-}
-
-function _rangesOverlap(leftStart, leftEnd, rightStart, rightEnd) {
-  const normalizedLeftEnd = leftEnd === undefined || leftEnd === null
-    ? Number.POSITIVE_INFINITY
-    : leftEnd;
-  const normalizedRightEnd = rightEnd === undefined || rightEnd === null
-    ? Number.POSITIVE_INFINITY
-    : rightEnd;
-  return leftStart < normalizedRightEnd && rightStart < normalizedLeftEnd;
-}
-
-function _normalizeLockRange(handle, start, end) {
-  if (!handle || start === undefined || start === null) {
-    return {
-      start: 0,
-      end: Number.POSITIVE_INFINITY,
-    };
-  }
-
-  if (handle.mode === 'RANDOM' && handle.recordLength > 0) {
-    const startRecord = Math.max(1, Math.floor(Number(start) || 1));
-    const endRecord = end === undefined || end === null
-      ? startRecord
-      : Math.max(startRecord, Math.floor(Number(end) || startRecord));
-    return {
-      start: (startRecord - 1) * handle.recordLength,
-      end: endRecord * handle.recordLength,
-    };
-  }
-
-  const startPosition = Math.max(1, Math.floor(Number(start) || 1));
-  const endPosition = end === undefined || end === null
-    ? startPosition
-    : Math.max(startPosition, Math.floor(Number(end) || startPosition));
-  return {
-    start: startPosition - 1,
-    end: endPosition,
-  };
-}
-
-function _assertSharedOpenAllowed(handle) {
-  if (!handle) return;
-
-  if (_fileHandles[handle.fileNum]) {
-    throw _qbMakeRuntimeError(55, undefined, _currentSourceLine);
-  }
-
-  for (const currentHandle of Object.values(_fileHandles)) {
-    if (!currentHandle || currentHandle.filename !== handle.filename) {
-      continue;
-    }
-
-    if (!currentHandle.shared || !handle.shared) {
-      throw _qbMakeRuntimeError(55, undefined, _currentSourceLine);
-    }
-  }
-}
-
-function _assertFileLockAllowed(handle, operation, start, length) {
-  if (!handle) return;
-
-  const locks = _lockState.get(String(handle.filename ?? ''));
-  if (!locks || locks.length === 0) {
-    return;
-  }
-
-  const normalizedStart = Math.max(0, Math.floor(Number(start) || 0));
-  const normalizedEnd =
-    length === undefined || length === null || length === Number.POSITIVE_INFINITY
-      ? Number.POSITIVE_INFINITY
-      : normalizedStart + Math.max(1, Math.floor(Number(length) || 0));
-
-  for (const lock of locks) {
-    if (!lock || lock.owner === handle.fileNum) {
-      continue;
-    }
-
-    if (!_rangesOverlap(normalizedStart, normalizedEnd, lock.start, lock.end)) {
-      continue;
-    }
-
-    if (_lockBlocksOperation(lock.mode, operation)) {
-      throw new Error(
-        operation === 'read'
-          ? 'File is locked for reading by another handle.'
-          : 'File is locked for writing by another handle.',
-      );
-    }
-  }
-}
-
-function _assertOpenLockAllowed(handle) {
-  if (!handle) return;
-
-  if (handle.access !== 'WRITE') {
-    _assertFileLockAllowed(handle, 'read', 0, Number.POSITIVE_INFINITY);
-  }
-
-  if (handle.access !== 'READ') {
-    _assertFileLockAllowed(handle, 'write', 0, Number.POSITIVE_INFINITY);
-  }
-}
-
-function _registerFileLock(handle, start, end, mode, options) {
-  if (!handle) return;
-
-  const lockMode = _normalizeLockMode(mode);
-  const range = _normalizeLockRange(handle, start, end);
-  const locks = _getFileLockEntries(handle.filename);
-
-  for (const lock of locks) {
-    if (!lock || lock.owner === handle.fileNum) {
-      continue;
-    }
-
-    if (!_rangesOverlap(range.start, range.end, lock.start, lock.end)) {
-      continue;
-    }
-
-    const readConflict =
-      _lockBlocksOperation(lock.mode, 'read') && _lockBlocksOperation(lockMode, 'read');
-    const writeConflict =
-      _lockBlocksOperation(lock.mode, 'write') && _lockBlocksOperation(lockMode, 'write');
-
-    if (readConflict || writeConflict) {
-      throw new Error('Requested file lock conflicts with another open handle.');
-    }
-  }
-
-  locks.push({
-    owner: handle.fileNum,
-    start: range.start,
-    end: range.end,
-    mode: lockMode,
-    implicit: Boolean(options?.implicit),
-  });
-}
-
-function _unregisterFileLock(handle, start, end) {
-  if (!handle) return;
-
-  const key = String(handle.filename ?? '');
-  const locks = _lockState.get(key);
-  if (!locks || locks.length === 0) {
-    return;
-  }
-
-  let remaining = locks;
-  if (start === undefined || start === null) {
-    remaining = locks.filter((lock) => lock.owner !== handle.fileNum || lock.implicit);
-  } else {
-    const range = _normalizeLockRange(handle, start, end);
-    remaining = locks.filter((lock) => {
-      if (lock.owner !== handle.fileNum || lock.implicit) {
-        return true;
-      }
-
-      return lock.start !== range.start || lock.end !== range.end;
-    });
-  }
-
-  if (remaining.length === 0) {
-    _lockState.delete(key);
-    return;
-  }
-
-  _lockState.set(key, remaining);
-}
-
-function _releaseFileLocks(filenum) {
-  const fileNum = _coerceFileNumber(filenum);
-
-  for (const [filename, locks] of _lockState.entries()) {
-    const remaining = locks.filter((lock) => lock.owner !== fileNum);
-    if (remaining.length === 0) {
-      _lockState.delete(filename);
-    } else {
-      _lockState.set(filename, remaining);
-    }
-  }
-}
-
-function _resolveFileOffset(handle, position) {
-  if (position === undefined || position === null) {
-    return Math.max(0, Math.floor(Number(handle.pos) || 0));
-  }
-
-  const numeric = Math.max(1, Math.floor(Number(position) || 1));
-  if (handle.mode === 'RANDOM' && handle.recordLength > 0) {
-    return (numeric - 1) * handle.recordLength;
-  }
-  return numeric - 1;
-}
-
-function _overwriteFileData(handle, offset, data) {
-  const source = String(handle.data ?? '');
-  const start = Math.max(0, Math.floor(Number(offset) || 0));
-  const payload = String(data ?? '');
-
-  if (start > source.length) {
-    handle.data = source + ' '.repeat(start - source.length) + payload;
-    return;
-  }
-
-  handle.data =
-    source.slice(0, start) +
-    payload +
-    source.slice(start + payload.length);
-}
-
-function _fieldRecordLength(handle) {
-  if (!handle?.fields || handle.fields.length === 0) return 0;
-  return handle.fields.reduce(
-    (total, field) => total + Math.max(0, Math.floor(Number(field.length) || 0)),
-    0,
-  );
-}
-
-function _serializeFileValue(handle, value, metadata) {
-  let serialized = metadata ? _serializeTypedValue(value, metadata) : String(value ?? '');
-  const recordLength = Math.max(
-    0,
-    Math.floor(Number(handle?.recordLength || _fieldRecordLength(handle)) || 0),
-  );
-
-  if (handle?.mode === 'RANDOM' && recordLength > 0) {
-    serialized = serialized.length >= recordLength
-      ? serialized.slice(0, recordLength)
-      : serialized.padEnd(recordLength, ' ');
-  }
-
-  return serialized;
-}
-
-function _readFileChunk(handle, offset, length) {
-  const start = Math.max(0, Math.floor(Number(offset) || 0));
-  const recordLength = Math.max(
-    0,
-    Math.floor(Number(handle?.recordLength || _fieldRecordLength(handle)) || 0),
-  );
-  const source = String(handle?.data ?? '');
-  const effectiveLength = length === undefined || length === null
-    ? (recordLength > 0 ? recordLength : Math.max(0, source.length - start))
-    : Math.max(0, Math.floor(Number(length) || 0));
-  return source.slice(start, start + effectiveLength);
-}
-
-function _buildFieldRecord(handle) {
-  if (!handle?.fields || handle.fields.length === 0) {
-    return '';
-  }
-
-  return handle.fields
-    .map((field) => _fixedString(field.get?.() ?? '', field.length))
-    .join('');
-}
-
-function _assertInputPastEndAllowed(handle) {
-  if (!handle) return;
-  if (handle.eof || handle.pos >= String(handle.data ?? '').length) {
-    throw _qbMakeRuntimeError(61, undefined, _currentSourceLine);
-  }
-}
-
-function _applyFieldRecord(handle, data) {
-  if (!handle?.fields || handle.fields.length === 0) {
-    return;
-  }
-
-  let offset = 0;
-  const source = String(data ?? '');
-  for (const field of handle.fields) {
-    const width = Math.max(0, Math.floor(Number(field.length) || 0));
-    const chunk = source.slice(offset, offset + width);
-    field.set?.(_fixedString(chunk, width));
-    offset += width;
-  }
-}
-
-function _field(filenum, definitions) {
-  const fileNum = _coerceFileNumber(filenum);
-  const handle = _getFileHandle(fileNum);
-  if (!handle) {
-    throw _qbMakeRuntimeError(52, undefined, _currentSourceLine);
-  }
-  if (handle.mode !== 'RANDOM') {
-    throw _qbMakeRuntimeError(54, undefined, _currentSourceLine);
-  }
-
-  handle.fields = Array.isArray(definitions) ? definitions : [];
-  const fieldLength = _fieldRecordLength(handle);
-  if (fieldLength > 0 && (!handle.recordLength || handle.recordLength < fieldLength)) {
-    handle.recordLength = fieldLength;
-  }
-
-  if (_fieldFunc) {
-    _fieldFunc(fileNum, definitions);
-  }
-}
-
-async function _open(filename, mode, filenum, recordLength, options) {
-  const fileNum = filenum === undefined ? _freefile() : _coerceFileNumber(filenum);
-  const openMode = String(mode || 'INPUT').toUpperCase();
-  const normalized = _normalizeBasicPath(filename);
-  if (!normalized) {
-    throw _qbMakeRuntimeError(63, undefined, _currentSourceLine);
-  }
-  if (!['INPUT', 'OUTPUT', 'APPEND', 'RANDOM', 'BINARY'].includes(openMode)) {
-    throw _qbMakeRuntimeError(54, undefined, _currentSourceLine);
-  }
-  const normalizedRecordLength = Math.floor(Number(recordLength) || 0);
-  if (openMode === 'RANDOM' && normalizedRecordLength < 1) {
-    throw _qbMakeRuntimeError(59, undefined, _currentSourceLine);
-  }
-  const handle = {
-    fileNum,
-    filename: normalized,
-    mode: openMode,
-    data: '',
-    pos: 0,
-    eof: true,
-    recordLength: Math.max(0, normalizedRecordLength),
-    fields: null,
-    access: _normalizeFileAccess(openMode, options?.access),
-    shared: Boolean(options?.shared),
-    lockMode: options?.lockMode === undefined || options?.lockMode === null
-      ? null
-      : String(options.lockMode),
-  };
-
-  _assertSharedOpenAllowed(handle);
-  _assertOpenLockAllowed(handle);
-
-  if (_openFunc) {
-    await _openFunc(filename, openMode, fileNum, handle.recordLength, {
-      access: handle.access,
-      shared: handle.shared,
-      lockMode: handle.lockMode,
-    });
-  } else {
-    if (openMode === 'INPUT' && !_fallbackFileExists(normalized)) {
-      throw _qbMakeRuntimeError(53, undefined, _currentSourceLine);
-    }
-    if (openMode === 'OUTPUT') {
-      handle.data = '';
-    } else {
-      handle.data = _readFallbackFile(normalized);
-    }
-    handle.pos = openMode === 'APPEND' ? String(handle.data ?? '').length : 0;
-  }
-
-  _fileHandles[fileNum] = handle;
-  if (handle.lockMode) {
-    _registerFileLock(handle, undefined, undefined, handle.lockMode, {
-      implicit: true,
-    });
-  }
-  _syncFileHandle(handle);
-}
-
-async function _close(filenum) {
-  const handle = _getFileHandle(filenum);
-  if (_closeFunc) {
-    await _closeFunc(_coerceFileNumber(filenum));
-  } else if (handle) {
-    const writeMode =
-      handle.mode === 'OUTPUT' ||
-      handle.mode === 'APPEND' ||
-      handle.mode === 'BINARY' ||
-      handle.mode === 'RANDOM';
-    if (writeMode) {
-      _writeFallbackFile(handle.filename, handle.data);
-    }
-  }
-  _releaseFileLocks(_coerceFileNumber(filenum));
-  delete _fileHandles[_coerceFileNumber(filenum)];
-}
-
-async function _closeAll() {
-  const openFileNumbers = Object.keys(_fileHandles);
-  for (const filenum of openFileNumbers) {
-    await _close(Number(filenum));
-  }
-}
-
-// Ends a line in a file. QB64 writes CR LF on Windows, so LOF counts both.
-const _FILE_NEWLINE = (typeof _runtime !== 'undefined' && _runtime.fileNewline) ||
-  (typeof process !== 'undefined' && process.platform === 'win32' ? '\\r\\n' : '\\n');
-
-async function _printFile(filenum, text) {
-  const handle = _getFileHandle(filenum);
-  if (!handle) return;
-  _assertFileWritable(handle);
-
-  const content = String(text ?? '');
-  _assertFileLockAllowed(handle, 'write', handle.pos, Math.max(1, content.length));
-  if (_printFileFunc) {
-    await _printFileFunc(_coerceFileNumber(filenum), content);
-  }
-  handle.data =
-    String(handle.data ?? '').slice(0, handle.pos) +
-    content +
-    String(handle.data ?? '').slice(handle.pos);
-  handle.pos += content.length;
-  _syncFileHandle(handle);
-}
-
-async function _writeFile(filenum, ...values) {
-  const handle = _getFileHandle(filenum);
-  if (!handle) return;
-  _assertFileWritable(handle);
-
-  const encoded = values
-    .map((value) => {
-      if (typeof value === 'string') {
-        return '"' + String(value).replace(/"/g, '""') + '"';
-      }
-      return String(value);
-    })
-    .join(',') + _FILE_NEWLINE;
-  _assertFileLockAllowed(handle, 'write', handle.pos, Math.max(1, encoded.length));
-
-  if (_writeFileFunc) {
-    await _writeFileFunc(_coerceFileNumber(filenum), ...values);
-    if (handle) {
-      handle.data =
-        String(handle.data ?? '').slice(0, handle.pos) +
-        encoded +
-        String(handle.data ?? '').slice(handle.pos);
-      handle.pos += encoded.length;
-      _syncFileHandle(handle);
-    }
-    return;
-  }
-
-  await _printFile(filenum, encoded);
-}
-
-async function _putFileValue(filenum, position, value, metadata) {
-  const fileNum = _coerceFileNumber(filenum);
-  const handle = _getFileHandle(fileNum);
-  if (!handle) return;
-  _assertFileWritable(handle);
-
-  const offset = _resolveFileOffset(handle, position);
-  const payload = value === undefined
-    ? _serializeFileValue(handle, _buildFieldRecord(handle))
-    : _serializeFileValue(handle, value, metadata);
-  _assertFileLockAllowed(handle, 'write', offset, Math.max(1, payload.length));
-
-  if (_putFileValueFunc) {
-    await _putFileValueFunc(fileNum, position, payload, metadata);
-  }
-
-  _overwriteFileData(handle, offset, payload);
-  handle.pos = offset + payload.length;
-  _syncFileHandle(handle);
-}
-
-async function _inputFileLine(filenum) {
-  if (_inputFileLineFunc) {
-    const delegatedHandle = _getFileHandle(filenum);
-    if (delegatedHandle) {
-      _assertFileReadable(delegatedHandle);
-      _assertFileLockAllowed(delegatedHandle, 'read', delegatedHandle.pos, Number.POSITIVE_INFINITY);
-    }
-    return String(await _inputFileLineFunc(_coerceFileNumber(filenum)));
-  }
-
-  const handle = _getFileHandle(filenum);
-  _assertFileReadable(handle);
-  _assertInputPastEndAllowed(handle);
-  _assertFileLockAllowed(handle, 'read', handle.pos, Number.POSITIVE_INFINITY);
-
-  const data = String(handle.data ?? '');
-  const newlineIndex = data.indexOf('\\n', handle.pos);
-  const end = newlineIndex === -1 ? data.length : newlineIndex;
-  const line = data.slice(handle.pos, end).replace(/\\r$/, '');
-  handle.pos = newlineIndex === -1 ? data.length : newlineIndex + 1;
-  _syncFileHandle(handle);
-  return line;
-}
-
-async function _inputFileToken(filenum, isNumber = false) {
-  if (_inputFileTokenFunc) {
-    const delegatedHandle = _getFileHandle(filenum);
-    if (delegatedHandle) {
-      _assertFileReadable(delegatedHandle);
-      _assertFileLockAllowed(delegatedHandle, 'read', delegatedHandle.pos, Number.POSITIVE_INFINITY);
-    }
-    const token = String(await _inputFileTokenFunc(_coerceFileNumber(filenum), isNumber));
-    return isNumber ? _val(token) : token;
-  }
-
-  const handle = _getFileHandle(filenum);
-  _assertFileReadable(handle);
-  _assertFileLockAllowed(handle, 'read', handle.pos, Number.POSITIVE_INFINITY);
-
-  const data = String(handle.data ?? '');
-  _skipInputSeparators(handle);
-  if (handle.pos >= data.length) {
-    _syncFileHandle(handle);
-    throw _qbMakeRuntimeError(61, undefined, _currentSourceLine);
-  }
-
-  let value = '';
-  if (data[handle.pos] === '"') {
-    handle.pos++;
-    while (handle.pos < data.length) {
-      const ch = data[handle.pos];
-      if (ch === '"') {
-        if (data[handle.pos + 1] === '"') {
-          value += '"';
-          handle.pos += 2;
-          continue;
-        }
-        handle.pos++;
-        break;
-      }
-      value += ch;
-      handle.pos++;
-    }
-  } else {
-    const start = handle.pos;
-    while (handle.pos < data.length) {
-      const ch = data[handle.pos];
-      if (ch === ',' || ch === '\\r' || ch === '\\n' || (isNumber && ch === ' ')) {
-        break;
-      }
-      handle.pos++;
-    }
-    value = data.slice(start, handle.pos).trim();
-  }
-
-  while (handle.pos < data.length && (data[handle.pos] === ',' || data[handle.pos] === '\\r' || data[handle.pos] === '\\n')) {
-    handle.pos++;
-  }
-
-  _syncFileHandle(handle);
-  return value;
-}
-
-function _input$(count, filenum) {
-  const length = Math.max(0, Math.floor(Number(count) || 0));
-  if (length === 0) return '';
-
-  if (_inputFileCharsFunc) {
-    const delegatedHandle = _getFileHandle(filenum);
-    if (delegatedHandle) {
-      _assertFileReadable(delegatedHandle);
-      _assertFileLockAllowed(delegatedHandle, 'read', delegatedHandle.pos, Math.max(1, length));
-    }
-    return String(_inputFileCharsFunc(length, _coerceFileNumber(filenum)));
-  }
-
-  const handle = _getFileHandle(filenum);
-  if (!handle) return '';
-  _assertFileReadable(handle);
-  _assertFileLockAllowed(handle, 'read', handle.pos, Math.max(1, length));
-
-  const data = String(handle.data ?? '');
-  const end = Math.min(handle.pos + length, data.length);
-  const chunk = data.slice(handle.pos, end);
-  handle.pos = end;
-  _syncFileHandle(handle);
-  return chunk;
-}
-
-async function _getFileValue(filenum, position, length, metadata) {
-  const fileNum = _coerceFileNumber(filenum);
-  const delegatedHandle = _getFileHandle(fileNum);
-  const delegatedOffset = delegatedHandle ? _resolveFileOffset(delegatedHandle, position) : 0;
-  const delegatedLength =
-    length === undefined || length === null
-      ? (_typedValueByteLength(metadata) || (delegatedHandle?.recordLength > 0 ? delegatedHandle.recordLength : Number.POSITIVE_INFINITY))
-      : Math.max(1, Math.floor(Number(length) || 0));
-  if (_getFileValueFunc) {
-    if (delegatedHandle) {
-      _assertFileReadable(delegatedHandle);
-      _assertFileLockAllowed(delegatedHandle, 'read', delegatedOffset, delegatedLength);
-    }
-    const runtimeChunk = String(
-      await _getFileValueFunc(fileNum, position, delegatedLength, metadata),
-    );
-    const handle = _getFileHandle(fileNum);
-    if (!handle) {
-      return metadata ? _deserializeTypedValue(runtimeChunk, metadata) : runtimeChunk;
-    }
-    const runtimeLength =
-      length === undefined || length === null
-        ? Math.max(
-          0,
-          Math.floor(Number(_typedValueByteLength(metadata) || handle.recordLength || runtimeChunk.length) || 0),
-        )
-        : Math.max(0, Math.floor(Number(length) || 0));
-    handle.pos = _resolveFileOffset(handle, position) + runtimeLength;
-    _syncFileHandle(handle);
-    return metadata ? _deserializeTypedValue(runtimeChunk, metadata) : runtimeChunk;
-  }
-
-  const handle = _getFileHandle(fileNum);
-  if (!handle) return '';
-  _assertFileReadable(handle);
-
-  const offset = _resolveFileOffset(handle, position);
-  _assertFileLockAllowed(handle, 'read', offset, delegatedLength);
-  const chunk = _readFileChunk(handle, offset, length);
-  handle.pos = offset + chunk.length;
-  _syncFileHandle(handle);
-  return metadata ? _deserializeTypedValue(chunk, metadata) : chunk;
-}
-
-async function _getFileFields(filenum, position) {
-  const fileNum = _coerceFileNumber(filenum);
-  const delegatedHandle = _getFileHandle(fileNum);
-  const delegatedOffset = delegatedHandle ? _resolveFileOffset(delegatedHandle, position) : 0;
-  const delegatedLength = Math.max(
-    1,
-    Math.floor(
-      Number(delegatedHandle?.recordLength || _fieldRecordLength(delegatedHandle)) || 0,
-    ),
-  );
-  if (_getFileFieldsFunc) {
-    if (delegatedHandle) {
-      _assertFileReadable(delegatedHandle);
-      _assertFileLockAllowed(delegatedHandle, 'read', delegatedOffset, delegatedLength);
-    }
-    await _getFileFieldsFunc(fileNum, position);
-    const handle = _getFileHandle(fileNum);
-    if (!handle) return;
-    const recordLength = Math.max(
-      0,
-      Math.floor(Number(handle.recordLength || _fieldRecordLength(handle)) || 0),
-    );
-    handle.pos = _resolveFileOffset(handle, position) + recordLength;
-    _syncFileHandle(handle);
-    return;
-  }
-
-  const handle = _getFileHandle(fileNum);
-  if (!handle) return;
-  _assertFileReadable(handle);
-
-  const offset = _resolveFileOffset(handle, position);
-  _assertFileLockAllowed(handle, 'read', offset, Math.max(1, delegatedLength));
-  const data = _readFileChunk(handle, offset, handle.recordLength || _fieldRecordLength(handle));
-  _applyFieldRecord(handle, data);
-  handle.pos = offset + data.length;
-  _syncFileHandle(handle);
-}
-
-// SEEK(n): the next record of a RANDOM file, else the next byte.
-function _seekPosition(filenum) {
-  const handle = _getFileHandle(_coerceFileNumber(filenum));
-  if (!handle) throw _qbMakeRuntimeError(52, undefined, _currentSourceLine);
-  const position = _loc(filenum);
-  return handle.mode === 'RANDOM' && handle.recordLength > 0
-    ? Math.floor(position / handle.recordLength) + 1
-    : position + 1;
-}
-
-function _seek(filenum, pos) {
-  const fileNum = _coerceFileNumber(filenum);
-  const numericPos = Math.floor(Number(pos));
-  if (!Number.isFinite(numericPos) || numericPos < 1) {
-    throw _qbMakeRuntimeError(62, undefined, _currentSourceLine);
-  }
-  if (_seekFunc) {
-    _seekFunc(fileNum, pos);
-  }
-  const handle = _getFileHandle(fileNum);
-  if (!handle) {
-    throw _qbMakeRuntimeError(52, undefined, _currentSourceLine);
-  }
-  handle.pos = numericPos - 1;
-  _syncFileHandle(handle);
-}
-
-async function _rename(oldName, newName) {
-  const currentName = _normalizeBasicPath(oldName);
-  const nextName = _normalizeBasicPath(newName);
-  if (!currentName || !nextName) {
-    throw _qbMakeRuntimeError(63, undefined, _currentSourceLine);
-  }
-  if (!_fileexists(oldName)) {
-    throw _qbMakeRuntimeError(53, undefined, _currentSourceLine);
-  }
-  if (_renameFunc) {
-    await _renameFunc(oldName, newName);
-  } else {
-    _renameFallbackFile(oldName, newName);
-  }
-  _dirSearchPattern = null;
-}
-
-async function _kill(filename) {
-  const normalized = _normalizeBasicPath(filename);
-  if (!normalized) {
-    throw _qbMakeRuntimeError(63, undefined, _currentSourceLine);
-  }
-  if (!_fileexists(filename)) {
-    throw _qbMakeRuntimeError(53, undefined, _currentSourceLine);
-  }
-  if (_killFunc) {
-    await _killFunc(filename);
-  } else {
-    _deleteFallbackFile(filename);
-  }
-  _dirSearchPattern = null;
-}
-
-async function _mkdir(dirname) {
-  const normalized = _normalizeBasicPath(dirname);
-  if (!normalized) {
-    throw _qbMakeRuntimeError(63, undefined, _currentSourceLine);
-  }
-  if (_mkdirFunc) {
-    await _mkdirFunc(dirname);
-  } else {
-    _fallbackMkdir(normalized);
-  }
-}
-
-async function _rmdir(dirname) {
-  const normalized = _normalizeBasicPath(dirname);
-  if (!normalized) {
-    throw _qbMakeRuntimeError(63, undefined, _currentSourceLine);
-  }
-  if (_rmdirFunc) {
-    await _rmdirFunc(dirname);
-  } else {
-    _fallbackRmdir(normalized);
-  }
-}
-
-async function _chdir(dirname) {
-  if (_chdirFunc) {
-    await _chdirFunc(dirname);
-    const runtimeDir = _cwdFunc ? _cwdFunc() : dirname;
-    if (runtimeDir) {
-      _currentDir = _normalizeBasicPath(runtimeDir);
-    }
-    return;
-  }
-
-  const nextDir = _normalizeBasicPath(dirname);
-  if (!nextDir) {
-    throw _qbMakeRuntimeError(63, undefined, _currentSourceLine);
-  }
-  if (!_fallbackDirExists(nextDir)) {
-    throw _qbMakeRuntimeError(66, undefined, _currentSourceLine);
-  }
-  _currentDir = nextDir;
-}
-
-async function _files(spec) {
-  if (_filesFunc) {
-    await _filesFunc(spec);
-    return;
-  }
-
-  const matches = _listFallbackFiles(spec);
-  if (matches.length === 0) {
-    _print('(no files)', true);
-    return;
-  }
-
-  for (const file of matches) {
-    _print(file, true);
-  }
-}
-
-function _lock(filenum, start, end) {
-  const fileNum = _coerceFileNumber(filenum);
-  const handle = _getFileHandle(fileNum);
-  if (!handle) {
-    throw _qbMakeRuntimeError(52, undefined, _currentSourceLine);
-  }
-
-  _registerFileLock(handle, start, end, 'READ WRITE');
-  if (_lockFunc) {
-    _lockFunc(fileNum, start, end);
-  }
-}
-
-function _unlock(filenum, start, end) {
-  const fileNum = _coerceFileNumber(filenum);
-  const handle = _getFileHandle(fileNum);
-  if (!handle) {
-    throw _qbMakeRuntimeError(52, undefined, _currentSourceLine);
-  }
-
-  _unregisterFileLock(handle, start, end);
-  if (_unlockFunc) {
-    _unlockFunc(fileNum, start, end);
-  }
+  if (typeof key !== 'string') {
+    const number = _qbBankersRound(key);
+    if (number <= 0) throw _qbMakeRuntimeError(5, undefined, _currentSourceLine);
+    const entry = Object.entries(_environment)[number - 1];
+    return entry ? entry.join('=') : '';
+  }
+  return String(_environment[key] ?? _environFunc?.(key) ?? '');
 }
 
 async function _resetFiles() {
-  if (_resetFilesFunc) {
-    await _resetFilesFunc();
-  }
-  await _closeAll();
+  _closeAll();
 }
 
-async function _shell(cmd) {
+async function _shell(cmd, isBackground = false) {
+  _flushFiles();
   if (_shellFunc) {
     await _shellFunc(cmd);
     return;
@@ -3757,22 +3235,12 @@ async function _shell(cmd) {
     });
     shellProcess.on('error', reject);
     shellProcess.on('exit', () => resolve());
+    if (isBackground) resolve();
   });`
     : `console.log('SHELL', cmd || '(interactive)', '- not supported in web');
   if (typeof _runtime.error === 'function') {
     _runtime.error('SHELL command not available in web mode');
   }`}
-}
-
-// INSTR function with proper 1-based index
-function INSTR(start, str, find) {
-  if (find === undefined) {
-    find = str;
-    str = start;
-    start = 1;
-  }
-  const idx = str.indexOf(find, start - 1);
-  return idx >= 0 ? idx + 1 : 0;
 }
 
 // PRINT a; b -- numbers next to each other stay apart, as in QBasic, where a
@@ -3785,6 +3253,9 @@ function _printItems(...items) {
 function _qbNumberText(value, type) {
   if (typeof value === 'bigint') return String(value);
   const number = _qbNumber(value);
+  if (!Number.isFinite(number)) {
+    return Number.isNaN(number) ? 'NAN' : number < 0 ? '-INF' : 'INF';
+  }
   if (type ? type[0] !== 'f' : Number.isSafeInteger(number)) return String(number);
   // Without a known type, a value that only a SINGLE can hold shows as one.
   const isSingle = type
@@ -3818,9 +3289,9 @@ function _qbStr(value, type) {
 
 /** A value of PRINT: a number has a space on both sides. */
 function _qbItem(value, type) {
-  return typeof value === 'number' || typeof value === 'bigint' || type
-    ? _qbStr(value, type) + ' '
-    : String(value ?? '');
+  if (typeof value !== 'number' && typeof value !== 'bigint' && !type) return String(value ?? '');
+  const isFinite = typeof value !== 'number' || Number.isFinite(value);
+  return _qbStr(value, type) + (isFinite ? ' ' : '');
 }
 
 /** A number of WRITE: no spaces. */
@@ -3830,6 +3301,7 @@ function _qbBare(value, type) {
 
 /** A DOUBLE for PRINT USING, with the letter that its exponent gets. */
 function _qbUsing(value, letter) {
+  if (typeof value === 'bigint') return value;
   return Object.assign(new Number(_qbNumber(value)), { exponentLetter: letter });
 }
 
@@ -3839,15 +3311,9 @@ const FALSE = 0;
 
 // ========== Additional QBasic Functions ==========
 
-// CLEAR - clears all variables
-function _clear() {
-  for (const key of Object.keys(_mainMemory)) {
-    delete _mainMemory[key];
-  }
-  for (const key of Object.keys(_ioPorts)) {
-    delete _ioPorts[key];
-  }
-  // Note: In QBasic CLEAR also resets data pointer
+// CLEAR closes the files; the program itself resets its variables.
+async function _clear() {
+  await _closeAll();
   _DATA_PTR = 0;
 }
 
@@ -3870,9 +3336,14 @@ function _err() {
   return _lastError;
 }
 
-// _erl - returns last error line
+// ERL - the number of the last numbered line before the error, or 0
+const _LINE_NUMBERS = [${this.lineNumbers.join(', ')}];
 function _erl() {
-  return _lastErrorLine;
+  // Without line numbers: the line in the editor, where QB64 gives 0.
+  if (_LINE_NUMBERS.length === 0) return _lastErrorLine;
+  let number = 0;
+  for (const [line, value] of _LINE_NUMBERS) if (line <= _lastErrorLine) number = value;
+  return number;
 }
 function _qbNormalizeSourceLine(sourceLine) {
   const numericLine = Number(sourceLine);
@@ -3927,8 +3398,9 @@ function _qbInferRuntimeErrorCode(error) {
     [/RESUME without (?:active )?error/i, 20],
     [/(bad file (?:name\\/number|number)|file (?:is )?not open)/i, 52],
     [/file already open/i, 55],
-    [/input past end of file/i, 61],
-    [/(directory not found|path not found)/i, 66],
+    [/input past end of file/i, 62],
+    [/file not found/i, 53],
+    [/(directory not found|path not found)/i, 76],
   ];
 
   for (const [pattern, code] of patterns) {
@@ -3959,7 +3431,7 @@ function _qbMakeRuntimeError(errorCode, message, sourceLine) {
   return runtimeError;
 }
 function _qbNormalizeRuntimeError(error, fallbackLine) {
-  if (error === "__END__" || error === "STOP") {
+  if (error === "__END__" || error === "STOP" || error?.type === "RUN" || error?.type === "CHAIN") {
     return error;
   }
 
@@ -3995,7 +3467,7 @@ function _qbNumber(value) {
     return 0;
   }
   const numeric = Number(value);
-  if (!Number.isFinite(numeric)) {
+  if (Number.isNaN(numeric) && typeof value !== 'number') {
     throw _qbMakeRuntimeError(13, undefined, _currentSourceLine);
   }
   return numeric;
@@ -4042,34 +3514,10 @@ function _qbStringEq(left, right) {
   return left.length === right.length && left === right;
 }
 function _qbStringLt(left, right) {
-  for (let index = 0; index < left.length; index++) {
-    const leftCode = left.charCodeAt(index);
-    if (index >= right.length) {
-      return false;
-    }
-    const rightCode = right.charCodeAt(index);
-    if (leftCode < rightCode) return true;
-    if (leftCode > rightCode) return false;
-  }
-  return false;
+  return left < right;
 }
 function _qbStringGt(left, right) {
-  for (let index = 0; index < left.length; index++) {
-    const leftCode = left.charCodeAt(index);
-    if (index >= right.length) {
-      return true;
-    }
-    const rightCode = right.charCodeAt(index);
-    if (leftCode > rightCode) return true;
-    if (leftCode < rightCode) return false;
-  }
-  return false;
-}
-function _qbFinite(value) {
-  if (!Number.isFinite(value)) {
-    throw _qbMakeRuntimeError(6, undefined, _currentSourceLine);
-  }
-  return value;
+  return left > right;
 }
 function _qbBankersRound(value) {
   if (typeof value === 'bigint') return value;
@@ -4111,13 +3559,16 @@ function _coerceScalarValue(typeName, value) {
     return 0;
   }
 
+  const bits = /^(UNSIGNED )?BIT (\\d+)$/.exec(normalizedType);
+  if (bits) return _qbWrap(value, Number(bits[2]), Boolean(bits[1]));
+
   switch (normalizedType) {
     case 'INTEGER':
       return (_qbInt32(value) << 16) >> 16;
     case 'LONG':
       return _qbInt32(value);
     case 'SINGLE':
-      return _csng(value);
+      return Math.fround(_qbNumber(value));
     case 'DOUBLE':
       return _cdbl(value);
     case 'UNSIGNED INTEGER':
@@ -4134,7 +3585,7 @@ function _coerceScalarValue(typeName, value) {
       return _qbInteger64(value, 0, '+', true);
     default: {
       const numericValue = Number(value);
-      return Number.isFinite(numericValue) ? numericValue : 0;
+      return typeof value === 'number' || Number.isFinite(numericValue) ? numericValue : 0;
     }
   }
 }
@@ -4278,14 +3729,36 @@ function _qbXor(left, right) {
 // Values that a SUB or FUNCTION gave to its parameters, for the caller's
 // variables. The caller reads them as soon as the call returns.
 let _qbChangedArgs = [];
-async function _qbCallByRef(procedure, args, setters) {
+async function _qbCallByRef(procedure, args, setters, types) {
   const result = await procedure(...args);
   const changed = _qbChangedArgs;
   _qbChangedArgs = [];
   setters.forEach((setter, index) => {
-    if (setter && index in changed) setter(changed[index]);
+    // A variable of another type than the parameter gives only its value.
+    if (setter && index in changed && _qbIsSameType(types[index], procedure.qbTypes?.[index])) setter(changed[index]);
   });
   return result;
+}
+function _qbIsSameType(left, right) {
+  return !left || !right || left === right;
+}
+// The variable of a caller, for a parameter that has to be that variable.
+class _QbRef {
+  constructor(read, write, type) {
+    Object.assign(this, { read, write, type });
+    read(); // a subscript out of range fails before the call
+  }
+  get v() {
+    return this.read();
+  }
+  set v(value) {
+    this.write(value);
+  }
+}
+function _qbParam(ref, spec, type) {
+  const isRef = ref instanceof _QbRef || ref?.isQbCell;
+  if (isRef && _qbIsSameType(ref.type, type)) return ref;
+  return { v: _coerceTypedValue(spec, isRef ? ref.v : ref), type, isQbCell: true };
 }
 // LEN: characters of a string, bytes of a TYPE variable or a number.
 function _qbLen(value, spec) {
@@ -4294,9 +3767,11 @@ function _qbLen(value, spec) {
 }
 // HEX$ and OCT$: a negative number shows the bits of its INTEGER or LONG.
 function _qbDigits(value, radix, bits) {
+  if (typeof value === 'number' && Math.abs(value) >= 2 ** 63) throw _qbMakeRuntimeError(6, undefined, _currentSourceLine);
   let number = BigInt(_qbBankersRound(value));
   if (number < 0n) {
-    number += number >= -32768n && bits !== 32 ? 65536n : number >= -2147483648n ? 4294967296n : 1n << 64n;
+    const size = [8, 16, 32].find((width) => width >= (bits || 16) && number >= -(2n ** BigInt(width - 1)));
+    number += 2n ** BigInt(size || 64);
   }
   return number.toString(radix).toUpperCase();
 }
@@ -4310,41 +3785,35 @@ function _qbAdd(left, right) {
   if (typeof left === 'string' || typeof right === 'string') {
     return String(left ?? '') + String(right ?? '');
   }
-  return _qbFinite(_qbNumber(left) + _qbNumber(right));
+  return _qbNumber(left) + _qbNumber(right);
 }
 function _qbSub(left, right) {
-  return _qbFinite(_qbNumber(left) - _qbNumber(right));
+  return _qbNumber(left) - _qbNumber(right);
 }
 function _qbMul(left, right) {
-  return _qbFinite(_qbNumber(left) * _qbNumber(right));
+  return _qbNumber(left) * _qbNumber(right);
 }
 function _qbPow(left, right) {
-  return _qbFinite(Math.pow(_qbNumber(left), _qbNumber(right)));
+  return Math.pow(_qbNumber(left), _qbNumber(right));
 }
 function _val(value) {
-  const source = String(value ?? '').trimStart();
-  if (!source) {
-    return 0;
+  // Spaces between the digits do not count.
+  const source = String(value ?? '').replace(/[ \\t\\r\\n]+/g, '').toUpperCase();
+  const based = /^&([HOB]?)([0-9A-F]*)/.exec(source);
+  if (based) {
+    const radix = { H: 16, B: 2 }[based[1]] || 8;
+    const digits = { 16: /^[0-9A-F]*/, 8: /^[0-7]*/, 2: /^[01]*/ }[radix].exec(based[2])[0];
+    if (!digits) return 0;
+    return _qbPlainInteger(BigInt.asIntN(64, BigInt({ 16: '0x', 8: '0o', 2: '0b' }[radix] + digits)));
   }
-
-  const hexMatch = source.match(/^&H([0-9A-F]+)/i);
-  if (hexMatch) {
-    return parseInt(hexMatch[1], 16);
-  }
-
-  const octalMatch = source.match(/^&O([0-7]+)/i);
-  if (octalMatch) {
-    return parseInt(octalMatch[1], 8);
-  }
-
-  const decimalMatch = source.match(
-    /^[+-]?(?:(?:\\d+\\.\\d*)|(?:\\d+)|(?:\\.\\d+))(?:[ED][+-]?\\d+)?/i,
-  );
-  if (!decimalMatch) {
-    return 0;
-  }
-
-  return Number(decimalMatch[0].replace(/d/i, 'e'));
+  const number = /^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[ED][+-]?\\d+)?/.exec(source);
+  return number ? Number(number[0].replace('D', 'E')) : 0;
+}
+/** VAL for a 64-bit variable: every digit of a whole number counts. */
+function _exactNumber(text, type) {
+  const digits = /^\\s*([+-]?)(\\d+)\\s*[%&~]*\\s*$/.exec(text);
+  const isExact = digits && (type === 'i64' || type === 'u64');
+  return isExact ? _qbPlainInteger(BigInt(digits[2]) * (digits[1] === '-' ? -1n : 1n)) : _val(text);
 }
 function _qbDiv(left, right) {
   const divisor = _qbNumber(right);
@@ -4374,26 +3843,36 @@ function _qbMod(left, right) {
 // Loops give the screen, the keyboard and the mouse a turn now and then.
 const _qbRunId = typeof _runtime !== 'undefined' ? _runtime.runId?.() : undefined;
 let _qbLastYield = Date.now();
+// Runs the handlers of ON TIMER and ON KEY, when the program has them.
+let _qbOnYield = null;
+// What a SUB needs from the module: its error handler and its GOSUB labels.
+let _qbSetErrorHandler = () => {};
+let _qbHandleError = async (error) => { throw error; };
+let _qbRunGosub = async () => {};
 function _qbShouldYield() {
   return Date.now() - _qbLastYield > 25;
 }
 async function _qbYield() {
+  if (_qbOnYield) await _qbOnYield();
   await new Promise((resolve) => setTimeout(resolve, 0));
   _qbLastYield = Date.now();
   // Another program was started meanwhile: this one ends.
   if (_qbRunId !== undefined && _runtime.runId() !== _qbRunId) throw "__END__";
 }
 // INPUT of numbers or of several values: one line, a comma between the values.
-async function _inputItems(prompt, isNumber) {
+async function _inputItems(prompt, isNumber, staysOnLine) {
   for (;;) {
-    const line = String(await _input(prompt));
+    const answer = await _input(prompt, staysOnLine);
+    // The input has ended: nobody can answer again.
+    if (answer === null) return isNumber.map((type) => (type ? 0 : ''));
+    const line = String(answer);
     const items = (line.match(/\\s*"[^"]*"[^,]*|[^,]+|(?<=^|,)(?=,|$)/g) || []).map((item) =>
       item.trim().replace(/^"([^"]*)"$/, '$1'),
     );
     const isValid = (item, index) =>
       !isNumber[index] || item === '' || /^([+-]?(\\d+\\.?\\d*|\\.\\d+)([ED][+-]?\\d+)?|&[HOB][0-9A-F]+)[%&!#]*$/i.test(item);
     if (items.length === isNumber.length && items.every(isValid)) {
-      return items.map((item, index) => (isNumber[index] ? _val(item) : item));
+      return items.map((item, index) => (isNumber[index] ? _exactNumber(item, isNumber[index]) : item));
     }
     _print('Redo from start', true);
   }
@@ -4418,46 +3897,18 @@ function _qbTrackSourceLine(sourceLine) {
   }
 }
 
-// _varptr$ - returns string representation of variable pointer
-function _varptr$(varname) {
-  return '0';
-}
-
 // _environ - set environment variable
 function _environ(envstring) {
-  const parts = String(envstring).split('=');
-  if (parts.length >= 2) {
-    const key = parts[0].trim();
-    const value = parts.slice(1).join('=').trim();
-    ${this.target === 'node'
-      ? 'process.env[key] = value;'
-      : '// Environment variables not available in web mode'}
-  }
-}
-
-// _dateset - set system date
-function _dateset(datestr) {
-  // Not supported in most environments
-  console.log('DATE$ = ' + datestr);
-}
-
-// _timeset - set system time
-function _timeset(timestr) {
-  // Not supported in most environments
-  console.log('TIME$ = ' + timestr);
+  const text = String(envstring);
+  const separator = text.includes(' ') ? text.indexOf(' ') : text.indexOf('=');
+  if (separator < 0) throw _qbMakeRuntimeError(5, undefined, _currentSourceLine);
+  const key = text.slice(0, separator);
+  const value = text.slice(separator + 1);
+  if (value === '') delete _environment[key];
+  else _environment[key] = value;
 }
 
 // ========== QB64 Additional Functions ==========
-
-// _key - sets function key string
-function _key(keynum, keystr) {
-  console.log('KEY ' + keynum + ' = ' + keystr);
-}
-
-// _strig - joystick button status (stub)
-function _strig(button) {
-  return 0;
-}
 
 // _console - console control
 function _console(mode) {
@@ -4502,9 +3953,9 @@ function _loadimage(filename, mode) {
 }
 
 // _copyimage - copy existing image
-function _copyimage(handle) {
+function _copyimage(handle, mode) {
   if (typeof _runtime.copyimage === 'function') {
-    return _runtime.copyimage(handle);
+    return _runtime.copyimage(handle, mode);
   }
   return -1;
 }
@@ -4663,62 +4114,89 @@ function _os$() {
     : 'return \'WEB\';'}
 }
 
+const _ERROR_MESSAGES = {
+  0: 'No error',
+  1: 'NEXT without FOR',
+  2: 'Syntax error',
+  3: 'RETURN without GOSUB',
+  4: 'Out of DATA',
+  5: 'Illegal function call',
+  6: 'Overflow',
+  7: 'Out of memory',
+  8: 'Label not defined',
+  9: 'Subscript out of range',
+  10: 'Duplicate definition',
+  11: 'Division by zero',
+  12: 'Illegal in direct mode',
+  13: 'Type mismatch',
+  14: 'Out of string space',
+  16: 'String formula too complex',
+  17: 'Cannot continue',
+  18: 'Function not defined',
+  19: 'No RESUME',
+  20: 'RESUME without error',
+  24: 'Device timeout',
+  25: 'Device fault',
+  26: 'FOR without NEXT',
+  27: 'Out of paper',
+  29: 'WHILE without WEND',
+  30: 'WEND without WHILE',
+  33: 'Duplicate label',
+  35: 'Subprogram not defined',
+  37: 'Argument-count mismatch',
+  38: 'Array not defined',
+  40: 'Variable required',
+  50: 'FIELD overflow',
+  51: 'Internal error',
+  52: 'Bad file name or number',
+  53: 'File not found',
+  54: 'Bad file mode',
+  55: 'File already open',
+  56: 'FIELD statement active',
+  57: 'Device I/O error',
+  58: 'File already exists',
+  59: 'Bad record length',
+  61: 'Disk full',
+  62: 'Input past end of file',
+  63: 'Bad record number',
+  64: 'Bad file name',
+  67: 'Too many files',
+  68: 'Device unavailable',
+  69: 'Communication-buffer overflow',
+  70: 'Permission denied',
+  71: 'Disk not ready',
+  72: 'Disk-media error',
+  73: 'Feature unavailable',
+  74: 'Rename across disks',
+  75: 'Path/File access error',
+  76: 'Path not found',
+  258: 'Invalid handle',
+  300: 'Memory region out of range',
+  301: 'Invalid size',
+  302: 'Source memory region out of range',
+  303: 'Destination memory region out of range',
+  304: 'Source and destination memory regions out of range',
+  305: 'Source memory has been freed',
+  306: 'Destination memory has been freed',
+  307: 'Memory already freed',
+  308: 'Memory has been freed',
+  309: 'Memory not initialized',
+  310: 'Source memory not initialized',
+  311: 'Destination memory not initialized',
+  312: 'Source and destination memory not initialized',
+  313: 'Source and destination memory have been freed',
+  314: '_ASSERT failed',
+  315: '_ASSERT failed (check console for description)',
+};
+
 // _errormessage$ - get error message
 function _errormessage$(errnum) {
-  const messages = {
-    1: 'NEXT without FOR',
-    2: 'Syntax error',
-    3: 'RETURN without GOSUB',
-    4: 'READ without DATA',
-    5: 'Illegal function call',
-    6: 'Overflow',
-    7: 'Out of memory',
-    8: 'Label not defined',
-    9: 'Subscript out of range',
-    10: 'Duplicate definition',
-    11: 'Division by zero',
-    12: 'Illegal in direct mode',
-    13: 'Type mismatch',
-    14: 'Out of string space',
-    20: 'RESUME without error',
-    24: 'Device timeout',
-    25: 'Device fault',
-    26: 'FOR without NEXT',
-    27: 'Out of paper',
-    52: 'Bad file name/number',
-    53: 'File not found',
-    54: 'Bad file mode',
-    55: 'File already open',
-    56: 'FIELD statement active',
-    57: 'Internal error',
-    58: 'File already exists',
-    59: 'Bad record length',
-    60: 'Disk full',
-    61: 'Input past end of file',
-    62: 'Bad record number',
-    63: 'Bad file name',
-    64: 'Bad file number',
-    65: 'File already exists',
-    66: 'PATH not found',
-    67: 'Too many files',
-    68: 'Device unavailable',
-    69: 'Disk not ready',
-    70: 'Disk write protection',
-    71: 'Disk media error',
-    72: 'Bad FAT',
-    73: 'Rename across disks',
-    74: 'Path/FILE required',
-    75: 'Path access denied',
-    76: 'String formula too complex'
-  };
-  return messages[errnum] || 'Unknown error';
+  return _ERROR_MESSAGES[errnum === undefined ? _lastError : _qbBankersRound(errnum)] || 'Unprintable error';
 }
 
 // _environcount - get environment variable count
 function _environcount() {
-  ${this.target === 'node'
-    ? 'return process.env ? Object.keys(process.env).length : 0;'
-    : 'return 0;'}
+  return Object.keys(_environment).length;
 }
 
 // _files$ - get file list
@@ -4735,17 +4213,17 @@ function _fullpath$(path) {
 
 // _capslock - get caps lock state (stub)
 function _capslock() {
-  return 0;
+  return _runtime.getCapslock?.() ?? 0;
 }
 
 // _numlock - get num lock state (stub)
 function _numlock() {
-  return 0;
+  return _runtime.getNumlock?.() ?? 0;
 }
 
 // _scrolllock - get scroll lock state (stub)
 function _scrolllock() {
-  return 0;
+  return _runtime.getScrolllock?.() ?? 0;
 }
 
 // _devices - get input devices
@@ -4904,20 +4382,28 @@ function _rightoflast$(str, delim) {
   const idx = str.lastIndexOf(delim);
   return idx >= 0 ? str.slice(idx + delim.length) : str;
 }
-
+`);
+    // The helpers of runtime-extra.js that the program turns out to need.
+    this.helpersIndex = this.output.length;
+    this.output.push('');
+    this.output.push(`
+let _qbStartLabel; // of RUN label
 (async () => {
 try {
 _qbRestart: while (true) {
 try {
+await (async () => { // with new variables at each RUN
 `);
   },
 
   _emitFooter() {
     this.output.push(`
+})();
 } catch (e) {
   if (e && e.type === "RUN" && e.restart) {
     _restore();
-    await _closeAll();
+    _closeAll();
+    _qbStartLabel = e.label;
     continue _qbRestart;
   }
   if (e && e.type === "RUN" && e.program !== undefined) {
@@ -5049,12 +4535,27 @@ break _qbRestart;
     return this._prev();
   },
 
-  /** Matches a word that is not a keyword of its own, such as B in LINE. */
-  _matchWord(word) {
+  /** A program with letters such as é in its texts means them, and not CP437. */
+  _usesLatinText() {
+    return this.tokens.some((token) => token.type === TokenType.STRING && /[\u0080-\u00ff]/.test(token.value));
+  },
+
+  _checkPunc(value) {
     const token = this._peek();
-    if (token?.type !== TokenType.IDENTIFIER || token.value.toUpperCase() !== word) return false;
+    return token?.type === TokenType.PUNCTUATION && token.value === value;
+  },
+
+  /** Matches a word that may be a keyword or not, such as B in LINE. */
+  _matchWord(word) {
+    if (!this._checkWord(word)) return false;
     this._advance();
     return true;
+  },
+
+  _checkWord(word) {
+    const token = this._peek();
+    const isName = token?.type === TokenType.IDENTIFIER || token?.type === TokenType.KEYWORD;
+    return isName && token.value.toUpperCase() === word;
   },
 
   /** An argument that may be left out, e.g. the colour in `LINE ..., , BF`. */
@@ -5097,7 +4598,9 @@ break _qbRestart;
     if (
       this.tokens[index]?.type !== TokenType.IDENTIFIER ||
       next?.type !== TokenType.PUNCTUATION ||
-      next.value !== ':'
+      next.value !== ':' ||
+      // `Setup: PRINT 1` calls the SUB.
+      this._plainSubs.has(this.tokens[index].value.toUpperCase())
     ) {
       return false;
     }

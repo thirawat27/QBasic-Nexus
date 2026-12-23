@@ -691,12 +691,15 @@ const testCases = [
     {
         name: 'INPUT # preserves read value for undeclared variables',
         code: `
+            OPEN "value.txt" FOR OUTPUT AS #1
+            PRINT #1, "42"
+            CLOSE #1
+            OPEN "value.txt" FOR INPUT AS #1
             INPUT #1, x
             PRINT x
         `,
         shouldWork: true,
-        expectedOutput: [' 42 '],
-        fileInput: '42'
+        expectedOutput: [' 42 ']
     },
     {
         name: 'Fixed-length string truncates assigned values',
@@ -1139,7 +1142,8 @@ recovery:
             'PRINT UBOUND(scores)\n' +
             'PRINT scores(4)\n',
         shouldWork: true,
-        expectedOutput: [' 1 ', ' 3 ', ' 0 ', ' 1 ', ' 4 ', ' 11 ']
+        // Without DIM an array has the elements up to 10.
+        expectedOutput: [' 1 ', ' 10 ', ' 0 ', ' 1 ', ' 10 ', ' 11 ']
     },
     {
         name: 'TYPE assignments copy coerced fields instead of aliasing the source object',
@@ -1177,17 +1181,18 @@ recovery:
         expectedOutput: [' 13 ', ' 2 ']
     },
     {
-        name: 'Arithmetic overflow surfaces QB error 6 from the expression path',
+        name: 'Overflow of a floating-point number is INF, and of EXP it is error 6',
         code:
             'ON ERROR GOTO handler\n' +
             'PRINT 10 ^ 1000\n' +
+            'PRINT EXP(1000)\n' +
             'END\n' +
             '\n' +
             'handler:\n' +
             'PRINT ERR\n' +
             'PRINT ERL\n',
         shouldWork: true,
-        expectedOutput: [' 6 ', ' 2 ']
+        expectedOutput: [' INF', ' 6 ', ' 3 ']
     },
     {
         name: 'Relational operators return QB-style -1 and 0 for numeric and string comparisons',
@@ -1200,7 +1205,7 @@ recovery:
             'PRINT "abc" < "abcd"\n' +
             'PRINT "abcd" > "abc"\n',
         shouldWork: true,
-        expectedOutput: ['-1 ', ' 0 ', '-1 ', ' 0 ', '-1 ', ' 0 ', '-1 ']
+        expectedOutput: ['-1 ', ' 0 ', '-1 ', ' 0 ', '-1 ', '-1 ', '-1 ']
     },
     {
         name: 'Logical operators use QB bitwise semantics for boolean and numeric expressions',
@@ -1262,7 +1267,7 @@ recovery:
         expectedOutput: [' 13 ', ' 2 ']
     },
     {
-        name: 'OPEN rejects invalid file numbers with QB error 64',
+        name: 'OPEN rejects invalid file numbers with QB error 52',
         code:
             'ON ERROR GOTO handler\n' +
             'OPEN "demo.txt" FOR OUTPUT AS #0\n' +
@@ -1272,7 +1277,7 @@ recovery:
             'PRINT ERR\n' +
             'PRINT ERL\n',
         shouldWork: true,
-        expectedOutput: [' 64 ', ' 2 ']
+        expectedOutput: [' 52 ', ' 2 ']
     },
     {
         name: 'INPUT # reports bad file mode on write-only handles',
@@ -1289,7 +1294,7 @@ recovery:
         expectedOutput: [' 54 ', ' 3 ']
     },
     {
-        name: 'INPUT # reports QB error 61 when reading past EOF',
+        name: 'INPUT # reports QB error 62 when reading past EOF',
         code:
             'ON ERROR GOTO handler\n' +
             'OPEN "demo.txt" FOR OUTPUT AS #1\n' +
@@ -1304,7 +1309,7 @@ recovery:
             'PRINT ERR\n' +
             'PRINT ERL\n',
         shouldWork: true,
-        expectedOutput: [' 61 ', ' 7 ']
+        expectedOutput: [' 62 ', ' 7 ']
     },
     {
         name: 'Procedure-local ON ERROR handlers stay isolated inside SUB bodies',
@@ -1822,7 +1827,8 @@ recovery:
             PRINT n
         `,
         shouldWork: true,
-        expectedOutput: ['A,B', 'Q"R', ' 12 ']
+        // QB64 ends a quoted item at the next quote: WRITE's "Q""R" is read as Q.
+        expectedOutput: ['A,B', 'Q', ' 12 ']
     },
     {
         name: 'INPUT # supports array elements and TYPE member-chain targets',
@@ -1894,10 +1900,8 @@ recovery:
             CLOSE #f
         `,
         shouldWork: true,
-        // Like QB64, a line of a file ends with two bytes on Windows and one elsewhere.
-        expectedOutput: process.platform === 'win32'
-            ? [' 1 ', ' 7 ', 'ABC', ' 3 ', 'BC', ' 3 ', ' 0 ']
-            : [' 1 ', ' 6 ', 'ABC', ' 3 ', 'BC', ' 3 ', '-1 ']
+        // Like QB64, a line of a file ends with two bytes, and LOC of a text file counts blocks.
+        expectedOutput: [' 1 ', ' 7 ', 'ABC', ' 0 ', 'BC', ' 3 ', ' 0 ']
     },
     {
         name: 'Directory helpers support MKDIR, CHDIR, NAME, KILL, DIR$, and existence checks',
@@ -2087,21 +2091,26 @@ recovery:
         expectedOutput: ['ABCD']
     },
     {
-        name: 'Opening the same file twice without SHARED raises a runtime error',
+        name: 'A file can be open twice, unless LOCK keeps others out',
         code: `
             ON ERROR GOTO handler
             f1 = FREEFILE
             OPEN "exclusive.bin" FOR BINARY AS #f1
             f2 = FREEFILE
             OPEN "exclusive.bin" FOR BINARY AS #f2
+            PRINT "both"
+            CLOSE
+            OPEN "exclusive.bin" FOR BINARY LOCK READ WRITE AS #f1
+            OPEN "exclusive.bin" FOR BINARY AS #f2
             PRINT "miss"
             END
 
 handler:
             PRINT "exclusive"
+            PRINT ERR
         `,
         shouldWork: true,
-        expectedOutput: ['exclusive']
+        expectedOutput: ['both', 'exclusive', ' 70 ']
     },
     {
         name: 'LOCK prevents overlapping reads on other shared handles until UNLOCK',

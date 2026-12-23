@@ -23,6 +23,10 @@ const TokenType = Object.freeze({
     LABEL: 'LABEL'
 });
 
+// Comment lines that the preprocessor puts around the text of an $INCLUDE file.
+const INCLUDE_START = '\'\u0001+';
+const INCLUDE_END = '\'\u0001-';
+
 // ============================================================================
 // QBASIC KEYWORDS - Complete list for QBasic and QB64
 // ============================================================================
@@ -45,7 +49,7 @@ const KEYWORDS = new Set([
     // Variables & Data
     'DIM', 'REDIM', 'CONST', 'LET', 'AS', 'DATA', 'READ', 'RESTORE',
     'TYPE', 'SWAP', 'ERASE', 'OPTION', 'BASE', 'PRESERVE',
-    'LSET', 'RSET', 'MID$', 'DEF', 'FN',
+    'LSET', 'RSET', 'MID$', 'ASC', 'DEF', 'FN',
     
     // Data Types
     'INTEGER', 'LONG', 'SINGLE', 'DOUBLE', 'STRING', 'ANY',
@@ -112,7 +116,7 @@ const KEYWORDS = new Set([
     // QB64 Specific - System
     '_CLIPBOARD', '_CLIPBOARD$', '_CONTROLCHR', '_CONSOLE', '_CONSOLETITLE', '_CONSOLEINPUT',
     '_EXIT', '_FILEEXISTS', '_DIREXISTS', '_ICON', '_CWD$', '_DIR$', '_STARTDIR$',
-    '_OS$', '_SHELL', '_SHELLHIDE', '_DONTWAIT', '_HIDE', '_ACCEPTFILEDROP',
+    '_OS$', 'SHELL', '_SHELL', '_SHELLHIDE', '_DONTWAIT', '_HIDE', '_ACCEPTFILEDROP',
     '_TOTALDROPPEDFILES', '_DROPPEDFILE$', '_FINISHDROP', '_EMBEDDED$',
     '_ENVIRONCOUNT', '_BIN$', '_INSTRREV', '_TRIM$', '_EXPLICIT', '_EXPLICITARRAY',
     '_CONTINUE',
@@ -171,7 +175,12 @@ const KEYWORDS = new Set([
     '_MEM', '_MEMIMAGE', '_MEMNEW', '_MEMFREE', '_MEMGET', '_MEMPUT', '_MEMCOPY',
     '_MEMFILL', '_MEMSOUND', '_MEMEXISTS', '_OFFSET',
     '_CAPSLOCK', '_NUMLOCK', '_SCROLLLOCK',
-    '_KEYCLEAR', '_KEYTOSTR$', '_INPOKE'
+    '_KEYCLEAR', '_KEYTOSTR$', '_INPOKE',
+    // QB64 Phoenix Edition, and QB64 names that are not above
+    '_ANDALSO', '_ORELSE', '_NEGATE', '_DEFINE', '_PRESERVE', '_ASSERT', '_LOGTRACE', '_LOGINFO', '_LOGWARN', '_LOGERROR', '_NOTIFYPOPUP', '_MESSAGEBOX', '_WRITEFILE', '_EMBEDDATA',
+    '_BLINK', '_CONTROLCHR', '_MAPUNICODE', '_PRINTIMAGE', '_SCREENCLICK', '_ALLOWFULLSCREEN', '_CLIPBOARDIMAGE', '_FPS', '_ECHO', '_BLEND', '_DONTBLEND', '_MAPTRIANGLE', '_DEPTHBUFFER',
+    '_DISPLAYORDER', '_GLRENDER', '_PRINTMODE', '_SNDPLAYCOPY', '_SNDLIMIT', '_SNDRAWBATCH', '_SNDCOPY', '_SNDPAUSED', '_SNDNEW', '_CONSOLEFONT', '_CONSOLECURSOR', '_WINDOWSIZELIMIT',
+    '_SAVEIMAGE', '_UPRINTSTRING', '_MOUSECURSOR', '_WAVE', '_MIDISOUNDBANK', '_MEMELEMENT', '_CAST', '_IIF', '_TOSTR$', '_ROL', '_ROR', '_FREETIMER', '_SMOOTH', '_MIDDLE', 'STICK', 'LPOS',
 ]);
 
 // ============================================================================
@@ -183,14 +192,14 @@ const BUILTIN_FUNCS = Object.freeze({
     'ABS': 'Math.abs',
     'ATN': 'Math.atan',
     'COS': 'Math.cos',
-    'EXP': 'Math.exp',
+    'EXP': '_xExp',
     'INT': '_int',
     'FIX': '_fix',
-    'LOG': 'Math.log',
+    'LOG': '_xLog',
     'RND': '_rnd',
-    'SGN': 'Math.sign',
+    'SGN': '_xSgn',
     'SIN': 'Math.sin',
-    'SQR': 'Math.sqrt',
+    'SQR': '_xSqr',
     'TAN': 'Math.tan',
     
     // ========== Type Conversion ==========
@@ -202,35 +211,35 @@ const BUILTIN_FUNCS = Object.freeze({
     
     // ========== String Functions ==========
     'LEN': '(s => String(s).length)',
-    'ASC': '(s => s.charCodeAt(0) || 0)',
-    'CHR$': 'String.fromCharCode',
+    'ASC': '_xAsc',
+    'CHR$': '_xChr',
     'VAL': '_val',
     'STR$': '_qbStr',
     'HEX$': '((n, bits) => _qbDigits(n, 16, bits))',
-    'OCT$': '(n => _qbDigits(n, 8))',
+    'OCT$': '((n, bits) => _qbDigits(n, 8, bits))',
     
-    'LEFT$': '((s, n) => String(s).slice(0, Math.max(0, n)))',
-    'RIGHT$': '((s, n) => { s = String(s); return n >= s.length ? s : s.slice(-n); })',
-    'MID$': '((s, start, len) => { s = String(s); return len !== undefined ? s.slice(start - 1, start - 1 + len) : s.slice(start - 1); })',
+    'LEFT$': '_xLeft',
+    'RIGHT$': '_xRight',
+    'MID$': '_xMid',
     
-    'UCASE$': '(s => String(s).toUpperCase())',
-    'LCASE$': '(s => String(s).toLowerCase())',
-    'LTRIM$': '(s => String(s).trimStart())',
-    'RTRIM$': '(s => String(s).trimEnd())',
-    '_TRIM$': '(s => String(s).trim())',
+    'UCASE$': '_xUcase',
+    'LCASE$': '_xLcase',
+    'LTRIM$': '_xLtrim',
+    'RTRIM$': '_xRtrim',
+    '_TRIM$': '_xTrim',
     
-    'INSTR': 'INSTR',
-    '_INSTRREV': '((s, find, start) => { s = String(s); return start === undefined ? s.lastIndexOf(find) + 1 : s.lastIndexOf(find, start - 1) + 1; })',
+    'INSTR': '_xInstr',
+    '_INSTRREV': '_xInstrRev',
     
-    'SPACE$': '(n => " ".repeat(Math.max(0, Math.floor(n))))',
-    'STRING$': '((n, c) => { const ch = typeof c === "string" ? c.charAt(0) : String.fromCharCode(c); return ch.repeat(Math.max(0, Math.floor(n))); })',
+    'SPACE$': '_xSpace',
+    'STRING$': '_xString',
     'SPC': '(n => "\\x01S" + Math.max(0, Math.floor(n)) + "\\x01")',
     'TAB': '(n => "\\x01T" + Math.max(1, Math.floor(n)) + "\\x01")',
     
     // ========== Date/Time ==========
-    'TIMER': '(() => { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000; })',
-    'DATE$': '(() => { const d = new Date(); return String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0") + "-" + d.getFullYear(); })',
-    'TIME$': '(() => { const d = new Date(); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") + ":" + String(d.getSeconds()).padStart(2, "0"); })',
+    'TIMER': '_xTimer',
+    'DATE$': '_xDate',
+    'TIME$': '_xTime',
     
     // ========== QB64 Date/Time ==========
     '_YEAR': '((ts) => ts !== undefined ? new Date(ts * 86400000).getFullYear() : new Date().getFullYear())',
@@ -242,22 +251,22 @@ const BUILTIN_FUNCS = Object.freeze({
     '_WEEKDAY': '((ts) => ts !== undefined ? new Date(ts * 86400000).getDay() + 1 : new Date().getDay() + 1)',
     
     // ========== QB64 Math ==========
-    '_PI': '(() => Math.PI)',
+    '_PI': '((factor = 1) => Math.PI * factor)',
     '_D2R': '(d => d * Math.PI / 180)',
     '_R2D': '(r => r * 180 / Math.PI)',
     '_D2G': '(d => d * 10 / 9)',
     '_G2D': '(g => g * 9 / 10)',
-    '_R2G': '(r => r * 200 / Math.PI)',
-    '_G2R': '(g => g * Math.PI / 200)',
-    '_ROUND': '((n, places) => { if (places === undefined) return _qbBankersRound(n); const f = Math.pow(10, places); return Math.round(n * f) / f; })',
+    '_R2G': '(r => r / 0.01570796326794896)',
+    '_G2R': '(g => g * 0.01570796326794896)',
+    '_ROUND': '_xRound',
     '_CEIL': 'Math.ceil',
     '_ATAN2': 'Math.atan2',
-    '_ASIN': 'Math.asin',
-    '_ACOS': 'Math.acos',
-    '_ACOSH': 'Math.acosh',
+    '_ASIN': '(x => _xReal(Math.asin(x)))',
+    '_ACOS': '(x => _xReal(Math.acos(x)))',
+    '_ACOSH': '(x => _xReal(Math.acosh(x)))',
     '_COSH': 'Math.cosh',
     '_ASINH': 'Math.asinh',
-    '_ATANH': 'Math.atanh',
+    '_ATANH': '(x => _xReal(Math.atanh(x)))',
     '_SINH': 'Math.sinh',
     '_TANH': 'Math.tanh',
     '_HYPOT': 'Math.hypot',
@@ -265,19 +274,19 @@ const BUILTIN_FUNCS = Object.freeze({
     '_CSC': '(x => 1 / Math.sin(x))',
     '_COT': '(x => 1 / Math.tan(x))',
     '_SECH': '(x => 1 / Math.cosh(x))',
-    '_CSCH': '(x => 1 / Math.sinh(x))',
-    '_COTH': '(x => 1 / Math.tanh(x))',
-    '_ARCSEC': '(x => Math.acos(1 / x))',
-    '_ARCCSC': '(x => Math.asin(1 / x))',
+    '_CSCH': '(x => 1 / _xNotZero(Math.sinh(x)))',
+    '_COTH': '(x => 1 / _xNotZero(Math.tanh(x)))',
+    '_ARCSEC': '(x => _xReal(Math.acos(1 / x)))',
+    '_ARCCSC': '(x => _xReal(Math.asin(1 / x)))',
     '_ARCCOT': '(x => Math.PI / 2 - Math.atan(x))',
-    '_READBIT': '((value, bit) => ((value >> bit) & 1) ? -1 : 0)',
-    '_SETBIT': '((value, bit) => value | (1 << bit))',
-    '_RESETBIT': '((value, bit) => value & ~(1 << bit))',
-    '_TOGGLEBIT': '((value, bit) => value ^ (1 << bit))',
+    '_READBIT': '_xReadBit',
+    '_SETBIT': '_xSetBit',
+    '_RESETBIT': '_xResetBit',
+    '_TOGGLEBIT': '_xToggleBit',
     '_SHL': '_qbShift',
     '_SHR': '_qbShiftRight',
-    '_STRCMP': '((left, right) => String(left) === String(right) ? 0 : (String(left) < String(right) ? -1 : 1))',
-    '_STRICMP': '((left, right) => { const l = String(left).toLowerCase(); const r = String(right).toLowerCase(); return l === r ? 0 : (l < r ? -1 : 1); })',
+    '_STRCMP': '_xStrCmp',
+    '_STRICMP': '_xStrICmp',
     '_KEYTOSTR$': '((code) => { const n = Math.trunc(Number(code) || 0); if (n >= 32 && n <= 126) return String.fromCharCode(n); const named = {8:"BACKSPACE",9:"TAB",13:"ENTER",27:"ESC",32:"SPACE"}; return named[n] || ""; })',
     
     // ========== Array Functions ==========
@@ -302,8 +311,8 @@ const BUILTIN_FUNCS = Object.freeze({
     '_DIR$': '_dir$',
     '_CWD$': '_cwd$',
     '_STARTDIR$': '_startdir$',
-    '_OS$': '(() => typeof process !== "undefined" ? process.platform : "web")',
-    '_CLIPBOARD$': '(() => "")',
+    '_OS$': '(() => "[WINDOWS][64BIT]")',
+    '_CLIPBOARD$': '_xClipboard',
     '_SNDOPENRAW': '_sndopenraw',
     '_SNDRAWLEN': '_sndrawlen',
     '_SNDRATE': '_sndrate',
@@ -317,31 +326,31 @@ const BUILTIN_FUNCS = Object.freeze({
     'INKEY$': 'INKEY',
     
     // ========== Screen/Cursor Functions ==========
-    'CSRLIN': '(() => typeof window !== "undefined" && window.runtime ? window.runtime.CSRLIN : _cursorRow)',
-    'POS': '((n) => typeof window !== "undefined" && window.runtime ? window.runtime.POS : _cursorCol)',
+    'CSRLIN': '(() => _runtime.CSRLIN ?? _cursorRow)',
+    'POS': '((n) => _runtime.POS ?? _cursorCol)',
     
     // ========== Binary Functions ==========
-    'BIN$': '(n => Math.abs(Math.floor(n)).toString(2))',
-    '_BIN$': '(n => Math.abs(Math.floor(n)).toString(2))',
+    'BIN$': '((n, bits) => _qbDigits(n, 2, bits))',
+    '_BIN$': '((n, bits) => _qbDigits(n, 2, bits))',
     
     // ========== Color Functions (QB64) ==========
-    '_RGB': '((r, g, b) => ((255 << 24) | (r << 16) | (g << 8) | b) >>> 0)',
-    '_RGBA': '((r, g, b, a) => ((a << 24) | (r << 16) | (g << 8) | b) >>> 0)',
+    '_RGB': '(_runtime.rgb || ((r, g, b) => ((255 << 24) | (r << 16) | (g << 8) | b) >>> 0))',
+    '_RGBA': '(_runtime.rgba || ((r, g, b, a) => ((a << 24) | (r << 16) | (g << 8) | b) >>> 0))',
     // _RGB32(grey), _RGB32(grey, alpha), _RGB32(r, g, b) or _RGB32(r, g, b, alpha)
     '_RGB32': '((r, g, b, a) => { if (b === undefined) { a = g; g = b = r; } return (((a === undefined ? 255 : a) << 24) | (r << 16) | (g << 8) | b) >>> 0; })',
     '_RGBA32': '((r, g, b, a) => ((a << 24) | (r << 16) | (g << 8) | b) >>> 0)',
-    '_RED': '(c => (c >> 16) & 0xFF)',
-    '_GREEN': '(c => (c >> 8) & 0xFF)',
-    '_BLUE': '(c => c & 0xFF)',
-    '_ALPHA': '(c => (c >> 24) & 0xFF)',
+    '_RED': '(_runtime.red || (c => (c >> 16) & 0xFF))',
+    '_GREEN': '(_runtime.green || (c => (c >> 8) & 0xFF))',
+    '_BLUE': '(_runtime.blue || (c => c & 0xFF))',
+    '_ALPHA': '(_runtime.alpha || (c => (c >> 24) & 0xFF))',
     '_RED32': '(c => (c >> 16) & 0xFF)',
     '_GREEN32': '(c => (c >> 8) & 0xFF)',
     '_BLUE32': '(c => c & 0xFF)',
     '_ALPHA32': '(c => (c >> 24) & 0xFF)',
     
     // ========== Screen Info (QB64) ==========
-    '_WIDTH': '((img) => typeof window !== "undefined" && window.runtime ? window.runtime.screenWidth() : 80)',
-    '_HEIGHT': '((img) => typeof window !== "undefined" && window.runtime ? window.runtime.screenHeight() : 25)',
+    '_WIDTH': '((img) => typeof _runtime.screenWidth === "function" ? _runtime.screenWidth(img) : 80)',
+    '_HEIGHT': '((img) => typeof _runtime.screenHeight === "function" ? _runtime.screenHeight(img) : 25)',
     '_FONTHEIGHT': '_FONTHEIGHT',
     '_FONTWIDTH': '_FONTWIDTH',
     
@@ -380,7 +389,7 @@ const BUILTIN_FUNCS = Object.freeze({
     'SADD': '((s) => 0)',
     
     // ========== Timer Functions (QB64) ==========
-    '_TIMER': '((accuracy) => { const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000; })',
+    '_TIMER': '_xTimer',
     
     // ========== Sound ==========
     '_SNDLEN': '_sndlen',
@@ -419,7 +428,7 @@ const BUILTIN_FUNCS = Object.freeze({
     '_AXIS': '_axis',
     '_BUTTON': '_button',
     '_BUTTONCHANGE': '_buttonchange',
-    '_WHEEL': '_wheel',
+    '_WHEEL': '(_runtime.wheel || (() => 0))',
     '_DEVICE$': '_device$',
     '_DEVICES': '_devices',
     '_LASTBUTTON': '_lastbutton',
@@ -437,7 +446,6 @@ const BUILTIN_FUNCS = Object.freeze({
     
     // ========== QB64 Font Functions ==========
     '_LOADFONT': '_LOADFONT',
-    '_FREEFONT': '_FREEFONT',
     // _FONTWIDTH - (already defined above)
     // _FONTHEIGHT - (already defined above)
     
@@ -473,8 +481,8 @@ const BUILTIN_FUNCS = Object.freeze({
     // ========== QB64 File System ==========
     '_FULLPATH$': '_fullpath$',
     '_FILES$': '_files$',
-    '_SELECTFOLDERDIALOG$': '_selectfolderdialog$',
-    '_COLORCHOOSERDIALOG': '_colorchooserdialog',
+    '_SELECTFOLDERDIALOG$': '_xSelectFolderDialog',
+    '_COLORCHOOSERDIALOG': '_xColorDialog',
     
     // ========== QB64 Additional String ==========
     // _INSTRREV - (already defined above)
@@ -506,11 +514,124 @@ const BUILTIN_FUNCS = Object.freeze({
     // _CWD$ - (already defined above)
     '_TOTALDROPPEDFILES': '_totaldroppedfiles',
     '_DROPPEDFILE$': '_droppedfile$',
-    '_FINISHDROP': '_finishdrop'
+    '_FINISHDROP': '_finishdrop',
+
+    // ========== Hashes, encodings and other helpers ==========
+    '_TOSTR$': '_xToStr',
+    '_ROL': '_xRotate',
+    '_ROR': '_xRotate',
+    '_MIN': '_xMin',
+    '_MAX': '_xMax',
+    '_CLAMP': '_xClamp',
+    '_ADLER32': '_xAdler32',
+    '_CRC32': '_xCrc32',
+    '_MD5$': '_xMd5',
+    '_BASE64ENCODE$': '_xToBase64',
+    '_BASE64DECODE$': '_xFromBase64',
+    '_ENCODEURL$': '_xToUrl',
+    '_DECODEURL$': '_xFromUrl',
+    '_DEFLATE$': '_xDeflate',
+    '_INFLATE$': '_xInflate',
+    '_EMBEDDED$': '_xEmbedded',
+    '_HSB32': '_xHsb',
+    '_HSBA32': '_xHsb',
+    '_HUE32': '_xHue',
+    '_SATURATION32': '_xSaturation',
+    '_BRIGHTNESS32': '_xBrightness',
+    'MKSMBF$': '_xMksMbf',
+    'MKDMBF$': '_xMkdMbf',
+    'CVSMBF': '_xCvsMbf',
+    'CVDMBF': '_xCvdMbf',
+    '_UPTIME': '_xUptime',
+    '_FREETIMER': '_xFreeTimer',
+    '_FILELEN': '_xFileLength',
+    '_GETATTR': '_xFileAttributes',
+    '_FILEDATETIME$': '_xFileTime',
+    '_READFILE$': '_xReadWholeFile',
+    '_MAPUNICODE': '_xMapUnicode',
+    'LPOS': '_xLpos',
+    'SHELL': '_xShell',
+    '_SHELLHIDE': '_xShell',
+    '_COMMANDCOUNT': '_xCommandCount',
+    '_ERRORLINE': '(() => _lastErrorLine)',
+    '_INCLERRORLINE': '(() => 0)',
+    '_INCLERRORFILE$': '(() => "")',
+    '_COMPILERVERSION$': '(() => "4.8.1")',
+    '_COMPILEDATE$': '(() => _xCompileTime()[0])',
+    '_COMPILETIME$': '(() => _xCompileTime()[1])',
+    '_TITLE$': '_xTitle',
+    '_LOGMINLEVEL': '(() => 2)',
+    '_MESSAGEBOX': '_xMessageBox',
+    '_INPUTBOX$': '_xInputBox',
+    '_OPENFILEDIALOG$': '_xOpenFileDialog',
+    '_SAVEFILEDIALOG$': '_xSaveFileDialog',
+
+    // ========== Functions of the CRT ==========
+    '_PIXELSIZE': '(_runtime.pixelsize || (() => 0))',
+    '_DEST': '(_runtime.getDest || (() => 0))',
+    '_SOURCE': '(_runtime.getSource || (() => 0))',
+    '_DISPLAY': '(_runtime.getDisplay || (() => 0))',
+    '_AUTODISPLAY': '(_runtime.getAutoDisplay || (() => -1))',
+    '_DEFAULTCOLOR': '(_runtime.defaultcolor || (() => 7))',
+    '_BACKGROUNDCOLOR': '(_runtime.backgroundcolor || (() => 0))',
+    '_PALETTECOLOR': '(_runtime.getPaletteColor || (() => 0))',
+    '_FONT': '(_runtime.getFont || (() => 16))',
+    '_PRINTMODE': '(_runtime.getPrintMode || (() => 3))',
+    '_BLEND': '(_runtime.getBlend || (() => 0))',
+    '_CLEARCOLOR': '(_runtime.getClearColor || (() => -1))',
+    '_FULLSCREEN': '(_runtime.getFullscreen || (() => 0))',
+    '_SMOOTH': '(_runtime.getSmooth || (() => 0))',
+    '_BLINK': '(_runtime.getBlink || (() => -1))',
+    'SCREEN': '(_runtime.screenChar || (() => 32))',
+    'PMAP': '(_runtime.pmap || ((value) => value))',
+    '_SCREENX': '(_runtime.screenx || (() => 0))',
+    '_SCREENY': '(_runtime.screeny || (() => 0))',
+    '_WINDOWHANDLE': '(_runtime.windowhandle || (() => 1))',
+    '_SCREENIMAGE': '(_runtime.screenimage || (() => -1))',
+    '_SCREENICON': '(_runtime.isScreenIcon || (() => 0))',
+    '_SCREENHIDE': '(_runtime.isScreenHidden || (() => 0))',
+    '_WINDOWHASFOCUS': '(_runtime.windowhasfocus || (() => -1))',
+    '_EXIT': '(_runtime.exitRequest || (() => 0))',
+    '_CONSOLE': '(_runtime.getConsole || (() => -1))',
+    '_CLIPBOARDIMAGE': '(_runtime.getClipboardImage || (() => -1))',
+    '_ACCEPTFILEDROP': '(_runtime.getAcceptFileDrop || (() => 0))',
+    'STICK': '(_runtime.stick || (() => 0))',
+    'STRIG': '(_runtime.strig || (() => 0))',
+    '_DEVICEINPUT': '(_runtime.deviceinput || (() => 0))',
+    '_CINP': '(_runtime.cinp || (() => 0))',
+    '_MOUSEMOVEMENTX': '(_runtime.mousemovementx || (() => 0))',
+    '_MOUSEMOVEMENTY': '(_runtime.mousemovementy || (() => 0))',
+    '_MOUSEHIDDEN': '(_runtime.getMouseHidden || (() => 0))',
+    '_MOUSEDISABLED': '(_runtime.getMouseDisabled || (() => 0))',
+    '_SNDPAUSED': '(_runtime.sndpaused || (() => 0))',
+    '_SNDOPEN': '(_runtime.sndopen || (() => 0))',
+    '_SNDCOPY': '(_runtime.sndcopy || (() => 0))',
+    '_SNDNEW': '(_runtime.sndnew || (() => 0))',
+    '_MEMSOUND': '(_runtime.memsound || (() => _memnew(0)))',
+    'PLAY': '(_runtime.playCount || (() => 0))',
+    '_UFONTHEIGHT': '(_runtime.ufontheight || (() => 16))',
+    '_ULINESPACING': '(_runtime.ulinespacing || (() => 16))',
+    '_UCHARPOS': '(_runtime.ucharpos || (() => 0))',
+    '_STATUSCODE': '(_runtime.statuscode || (() => 0))',
+    '_DESKTOPREFRESHRATE': '(_runtime.desktoprefreshrate || (() => 60))',
+    '_SCALEDWIDTH': '(_runtime.scaledwidth || (() => 640))',
+    '_SCALEDHEIGHT': '(_runtime.scaledheight || (() => 400))',
+    '_PRINTWIDTH': '(_runtime.printwidth || ((text) => String(text).length * 8))',
+    '_UPRINTWIDTH': '(_runtime.uprintwidth || ((text) => String(text).length * 8))'
 });
 
+// These wait for the person or the browser, so the program awaits them.
+const ASYNC_FUNCS = new Set([
+    '_CLIPBOARD$', '_DEFLATE$', '_INFLATE$', '_MESSAGEBOX', '_INPUTBOX$', '_OPENFILEDIALOG$',
+    '_SAVEFILEDIALOG$', '_SELECTFOLDERDIALOG$', '_COLORCHOOSERDIALOG', 'SHELL', '_SHELLHIDE',
+    '_LOADIMAGE', '_LOADFONT', '_SNDOPEN', '_FILEEXISTS', '_READFILE$', '_FILELEN', '_FILEDATETIME$', '_GETATTR'
+]);
+
 module.exports = {
+    ASYNC_FUNCS,
     TokenType,
+    INCLUDE_START,
+    INCLUDE_END,
     KEYWORDS,
     BUILTIN_FUNCS
 };

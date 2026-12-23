@@ -332,6 +332,11 @@ test('Lint detects syntax errors', () => {
   if (errors.length === 0) throw new Error('Should detect syntax error');
 });
 
+test('Linter reports ON TIMER without GOSUB or a SUB', () => {
+  const errors = new InternalTranspiler().lint('ON TIMER(1)');
+  assertContains(JSON.stringify(errors), 'Expected GOSUB or a SUB after ON TIMER', 'Should name what is missing');
+});
+
 
 
 console.log('\n📦 Phase 3: Semantic Analysis Deep Tests');

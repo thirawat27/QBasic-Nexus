@@ -2,7 +2,7 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
-## [Unreleased]
+## [2.0.3] - 2026-12-23
 
 ### 🐛 Bug Fixes
 
@@ -16,6 +16,27 @@ All notable changes to "QBasic Nexus" extension will be documented in this file.
 - **`LOF` counts CR LF** at the end of a line on Windows.
 - **`PUT #` of a variable first used in `FOR`** writes its bytes, not text.
 - **Lesson 5.4 can be completed**: its answer used the reserved name `pos`.
+- **Lessons 15.3 and 26.4 give the result that QB64 gives.**
+- **Text is compared to its end**: `"apple" < "apples"` was false. This also affected sorting.
+- **Files behave as in QB64**: `RANDOM`, `BINARY` and `APPEND`, `FIELD`, `LOCK`, `SEEK`, `LOC` and `LOF`, `GET` and `PUT` of `TYPE` variables and whole arrays, and the error numbers. `WRITE` no longer doubles quotes inside text.
+- **All `SCREEN` modes, pages, palettes and images draw as in QB64**, with the fonts of the PC, `VIEW`, `WINDOW`, `PMAP`, `PCOPY`, `_PUTIMAGE`, `_MAPTRIANGLE` and `_BLEND`. `LOCATE` below row 25 switches to 50 rows.
+- **`PEEK` and `POKE` reach the video memory** at `&HA000` and `&HB800`, and `INP` / `OUT` the keyboard and the palette.
+- **`HEX$`, `OCT$` and `_BIN$` follow the type**: `HEX$(-1)` is `FFFF`.
+- **`OPTION _EXPLICIT` and `OPTION _EXPLICITARRAY` are enforced.**
+- **A variable and an array may share a name**, arrays without `DIM` have the elements up to 10, and `UBOUND` works before their first use.
+- **Parameters stay linked to the variable of the caller** while the `SUB` runs, also in one-line `SUB`s. A variable of another type keeps its value, as in QB64.
+- **`RUN` starts with new variables**, and `SHARED` works for variables that the main program does not use.
+- **`PRINT` shows its items one by one**, so output of a `FUNCTION` inside it comes in the right order.
+- **Unknown statements are reported** instead of being ignored.
+
+### ✨ New
+
+- **More of QB64-PE runs in the Retro CRT**: `_WAVE`, `_SNDRAWBATCH`, `_SNDNEW`, `_SAVEIMAGE`, `_READFILE$`, `_WRITEFILE`, `_CAST`, `_IIF`, `_DEFLATE$`, `_INFLATE$`, `_MESSAGEBOX`, `$EMBED` and others.
+- **Results are checked against the real QB64 2.1** on every build.
+
+### 📝 Documentation
+
+- **README lists what still needs the real compiler.**
 
 ## [2.0.2] - 2026-12-23
 

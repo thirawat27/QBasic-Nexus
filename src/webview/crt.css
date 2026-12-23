@@ -292,11 +292,98 @@ input.cmd-input::placeholder {
   /* Graphics Layer */
   #gfx-layer {
     position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
+    top: 12px;
+    left: 12px;
+    width: calc(100% - 24px);
+    height: calc(100% - 24px);
     z-index: 0;
     pointer-events: none;
     image-rendering: pixelated; /* Retro look */
+    object-fit: contain; /* Keeps the shape of the picture */
   }
+
+/* The field that takes the keys of INPUT; the canvas shows the text. */
+.canvas-input {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  opacity: 0;
+}
+
+/* _MESSAGEBOX, _INPUTBOX$ and their like */
+.qb-dialog {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 200;
+  width: min(420px, 90%);
+  max-height: 90%;
+  overflow-y: auto;
+  padding: 16px;
+  border: 1px solid var(--neon-border);
+  border-radius: 8px;
+  background: #06120a;
+  color: var(--qb-white);
+  box-shadow: 0 0 20px rgba(0, 0, 0, 0.8);
+}
+
+.qb-dialog-title {
+  margin-bottom: 8px;
+  color: var(--term-color);
+  font-weight: 700;
+}
+
+.qb-dialog-text,
+.qb-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.qb-dialog-input {
+  width: 100%;
+  margin-top: 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--neon-border);
+  background: #000000;
+  color: inherit;
+  font: inherit;
+}
+
+.qb-dialog-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.qb-dialog-button {
+  min-width: 80px;
+  padding: 6px 12px;
+  border: 1px solid var(--neon-border);
+  border-radius: 4px;
+  background: #0d2415;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.qb-dialog-button:hover,
+.qb-dialog-button:focus {
+  border-color: var(--term-color);
+}
+
+.qb-note {
+  position: absolute;
+  right: 20px;
+  bottom: 20px;
+  z-index: 150;
+  max-width: 80%;
+  padding: 10px 14px;
+  border: 1px solid var(--neon-border);
+  border-radius: 6px;
+  background: #06120a;
+  color: var(--qb-white);
+}

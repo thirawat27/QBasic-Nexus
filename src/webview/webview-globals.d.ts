@@ -19,3 +19,14 @@ interface File {
   /** Absolute path, set by Electron for files dropped into a webview. */
   readonly path?: string;
 }
+
+/** The screen of the program, from qbScreen.js. */
+declare var QBasicScreen: { createQbScreen: typeof import('./qbScreen').createQbScreen };
+
+interface HTMLAudioElement {
+  /** Samples of _SNDNEW that the program writes. */
+  qbSamples?: { bytes: Uint8Array; channels: number; size: number; rate: number; isStale: boolean };
+  qbLimit?: (() => void) | null;
+  qbPanner?: StereoPannerNode;
+  qbGain?: GainNode;
+}

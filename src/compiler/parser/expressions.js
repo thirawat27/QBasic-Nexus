@@ -1,10 +1,27 @@
 // Auto-extracted Mixin
 'use strict';
-const { TokenType, BUILTIN_FUNCS } = require('../constants');
+const { TokenType, BUILTIN_FUNCS, ASYNC_FUNCS } = require('../constants');
+// Functions whose arguments are not plain values.
+const SPECIAL_FUNCS = {
+  _MEMGET: '_parseMemGetValue',
+  _MEM: '_parseMemArgument',
+  _MEMELEMENT: '_parseMemArgument',
+  _CV: '_parseTypedConversion',
+  '_MK$': '_parseTypedConversion',
+  _CAST: '_parseTypedConversion',
+  _IIF: '_parseIif',
+  VARPTR: '_parseVariableAddress',
+  VARSEG: '_parseVariableAddress',
+  SADD: '_parseVariableAddress',
+  'VARPTR$': '_parseVariableAddress',
+  _OFFSET: '_parseVariableAddress',
+  UBOUND: '_parseArrayBound',
+  LBOUND: '_parseArrayBound',
+};
 const NUMBER_CODE = /^-?[\d.]+(?:e[+-]?\d+)?$/i;
 
 module.exports = {
-_parseCall({ implicit = false } = {}) {
+_parseCall({ implicit = false, isDeferred = false } = {}) {
     const id = this._consume(TokenType.IDENTIFIER);
     if (!id) return;
     const storageName = this._isCurrentFunctionName(id.value)
@@ -21,7 +38,13 @@ _parseCall({ implicit = false } = {}) {
       args = this._parseCallArguments(id.value);
     }
 
+    if (isDeferred) {
+      // ON TIMER(1) mySub x: the SUB gets the value that x has now.
+      this._emit(`await ${storageName}(..._args);`);
+      return args.map(({ value }) => value);
+    }
     this._emit(`await ${this._buildCall(storageName, args)};`);
+    return [];
   },
 
   /** True when the parentheses after a SUB name hold its arguments. */
@@ -56,14 +79,55 @@ _parseCall({ implicit = false } = {}) {
   _parseCallArguments(procedureName) {
     const args = [];
     const changed = this.changedParams.get(procedureName);
+    const live = this.liveParams.get(procedureName);
     if (this._check(TokenType.PUNCTUATION) && this._peek().value === ')') return args;
     do {
       const start = this.pos;
+      const isLive = Boolean(live?.[args.length]);
+      const isByRef = isLive || Boolean(changed?.[args.length]);
+      const indices = isByRef ? this._takeArgumentIndices() : [];
       const value = this._parseExpr();
-      const setter = changed?.[args.length] ? this._buildArgumentSetter(start) : null;
-      args.push({ value, setter });
+      const target = isByRef ? this._buildArgumentSetter(start) : null;
+      args.push({ value, setter: target?.setter ?? null, type: target?.type ?? null, isLive, indices });
     } while (this._matchPunc(','));
     return args;
+  },
+
+  /**
+   * `Foo a(i)`: works out the index once, before the call, as the procedure
+   * may change `i`. The tokens of the index become the name of its value.
+   */
+  _takeArgumentIndices() {
+    const taken = [];
+    const name = this._peek();
+    if (name?.type !== TokenType.IDENTIFIER || this.tokens[this.pos + 1]?.value !== '(') return taken;
+    if (this.functionNames.has(name.value) || !this._hasVar(name.value)) return taken;
+    const start = this.pos;
+    this.pos += 2;
+    while (!this._isLineEnd() && this._peek().value !== ')') {
+      const first = this.pos;
+      const code = this._parseExpr();
+      const token = this.tokens[first];
+      const isPlain = this.pos === first + 1 && token.type === TokenType.NUMBER;
+      if (this.pos > first && !isPlain) {
+        this._astTempId = (this._astTempId || 0) + 1;
+        const index = `_index_${this._astTempId}`;
+        this._addVar(index);
+        this._setVarMetadata(index, { kind: 'scalar', typeName: 'DOUBLE' });
+        taken.push({ name: index, code });
+        this.tokens.splice(first, this.pos - first, { ...token, type: TokenType.IDENTIFIER, value: index });
+        this.pos = first + 1;
+      }
+      if (!this._matchPunc(',')) break;
+    }
+    this.pos = start;
+    return taken;
+  },
+
+  /** The name of a type, to compare a variable with a parameter. */
+  _argumentType(metadata) {
+    if (metadata?.kind === 'string' || metadata?.kind === 'fixedString') return 'STRING';
+    return metadata?.kind === 'scalar' ? metadata.typeName : null;
   },
 
   /** Reads the tokens from `start` again, as the target of an assignment. */
@@ -94,18 +158,37 @@ _parseCall({ implicit = false } = {}) {
     const isWhole = this.pos === end;
     this.pos = end;
     if (!isWhole || target.targetExpr.includes('await ')) return null;
-    return `(_v) => { ${target.targetExpr} = ${this._wrapAssignmentValue(target.name, '_v', target.wrapOptions)}; }`;
+    return {
+      setter: `(_v) => { ${target.targetExpr} = ${this._wrapAssignmentValue(target.name, '_v', target.wrapOptions)}; }`,
+      type: this._argumentType(target.metadata),
+    };
   },
 
   _buildCall(callee, args) {
-    const values = args.map((arg) => arg.value).join(', ');
-    if (!args.some((arg) => arg.setter)) return `${callee}(${values})`;
-    const setters = args.map((arg) => arg.setter || 'null').join(', ');
-    return `_qbCallByRef(${callee}, [${values}], [${setters}])`;
+    const values = args.map((arg) => {
+      if (!arg.isLive || !arg.setter) return arg.value;
+      if (/^\(*_ref_\w+\.v\)*$/.test(arg.value)) return arg.value.replace(/[()]|\.v/g, '');
+      return `new _QbRef(() => ${arg.value}, ${arg.setter}, ${JSON.stringify(arg.type)})`;
+    }).join(', ');
+    const copied = args.map((arg) => (arg.isLive ? null : arg.setter));
+    const call = copied.some(Boolean)
+      ? `_qbCallByRef(${callee}, [${values}], [${copied.map((setter) => setter || 'null').join(', ')}], ${JSON.stringify(args.map((arg) => arg.type))})`
+      : `${callee}(${values})`;
+    const indices = args.flatMap((arg) => arg.indices);
+    if (indices.length === 0) return call;
+    return `(async (${indices.map(({ name }) => name).join(', ')}) => ${call})(${indices.map(({ code }) => code).join(', ')})`;
   },
 
 _parseExpr() {
-    return this._parseImp();
+    let left = this._parseImp();
+    // The right side of these runs only when the left side does not decide.
+    for (;;) {
+      const isAnd = this._matchKw('_ANDALSO');
+      if (!isAnd && !this._matchKw('_ORELSE')) return left;
+      const right = this._parseImp();
+      left = `((_qbCond(${left}) ${isAnd ? '&&' : '||'} _qbCond(${right})) ? -1 : 0)`;
+      this.exprType = this._numberType('i32');
+    }
   },
 
   _parseImp() {
@@ -150,6 +233,11 @@ _parseAnd() {
 
   /** NOT covers a whole comparison: `NOT a = b` is `NOT (a = b)`. */
   _parseNot() {
+    if (this._matchKw('_NEGATE')) {
+      const operand = this._parseNot();
+      this.exprType = this._numberType('i32');
+      return `(_qbCond(${operand}) ? 0 : -1)`;
+    }
     return this._matchKw('NOT') ? this._buildNot(this._parseNot()) : this._parseCompare();
   },
 
@@ -305,9 +393,13 @@ _parseMul() {
   },
 
 _parseNegative(parseOperand) {
+    const isLiteral = this._check(TokenType.NUMBER);
+    const start = this.pos;
     const operand = this[parseOperand]();
     const type = this.exprType;
+    if (isLiteral && this.pos === start + 1 && /[%&]$/.test(this.tokens[start].value)) return this._negateLiteral(operand, type);
     if (!type?.isConst && (type?.name === 'i16' || type?.name === 'i8')) this.exprType = this._numberType('i32');
+    if (/^i/.test(type?.name || '') && !type.isConst) this.exprType = { ...this.exprType, isResult: true };
     return this._negate(operand, type);
   },
 
@@ -329,6 +421,38 @@ _parseUnary() {
     if (this._matchOp('-')) return this._parseNegative('_parseExponent');
     if (this._matchOp('+')) return this._parseExponent();
     return this._parsePrimary();
+  },
+
+/** `x = list(3)` without DIM: an array with the elements up to 10. */
+_parseImplicitArrayElement(name) {
+    const { values } = this._parseArgs();
+    this._matchPunc(')');
+    return `(_qbArrayGet(${[this._declareImplicitArray(name, values), ...values].join(', ')}))`;
+  },
+
+/** Emits the array that `name` stands for, and returns its name in the output. */
+_declareImplicitArray(name, values) {
+    const metadata = { ...this._defaultMetadataForName(name, true), autoArray: true };
+    this._requireDeclared(name, true);
+    this._addVar(name);
+    this._setVarMetadata(name, metadata);
+    const storageName = this._resolveStorageName(name);
+    const initial = this._initializerForMetadata(metadata.element, this._defaultInitializerForName(name));
+    this._emitImplicitVariable(
+      storageName,
+      `_autodimArray(${[initial, this.optionBase, ...values].join(', ')})`,
+      true,
+    );
+    return storageName;
+  },
+
+/** `UBOUND(list)` before anything else used list: the array starts here. */
+_parseArrayBound() {
+    const name = this._peek()?.value;
+    const next = this.tokens[this.pos + 1]?.value;
+    const isUnknown = this._check(TokenType.IDENTIFIER) && [')', ',', '('].includes(next) && !this._hasVar(name);
+    if (isUnknown) this._declareImplicitArray(name, ['0']);
+    return null;
   },
 
 _parsePrimary() {
@@ -360,7 +484,8 @@ _parsePrimaryCode() {
   if (this._check(TokenType.STRING)) {
     const s = this._advance()
       .value.replace(/\\/g, '\\\\')
-      .replace(/"/g, '\\"');
+      .replace(/"/g, '\\"')
+      .replace(/\r/g, '\\r');
     return `"${s}"`;
   }
   if (this._matchPunc('(')) {
@@ -395,17 +520,7 @@ _parsePrimaryCode() {
       } while (this._matchPunc(','));
       this._matchPunc(')');
 
-      // Check for member access after array index: arr(1).x
-      let suffix = '';
-      while (this._matchPunc('.')) {
-        if (
-          this._check(TokenType.IDENTIFIER) ||
-          this._check(TokenType.KEYWORD)
-        ) {
-          suffix += this._memberAccessFragment(this._advance().value);
-        }
-      }
-      return `(_qbArrayGet(${storageName}, ${indices.join(', ')}))${suffix}`;
+      return this._parseMemberPath(`(_qbArrayGet(${storageName}, ${indices.join(', ')}))`);
     }
 
     if (this._matchPunc('(')) {
@@ -414,50 +529,42 @@ _parsePrimaryCode() {
         const value = this._parseExpr();
         const spec = this._lengthSpecAt(start);
         this._matchPunc(')');
+        const element = this._wholeArrayAt(start)?.element;
+        if (element) return `_xArrayBytes(${value}, ${this._metadataToRuntimeLiteral(element)})`;
         return spec ? `_qbLen(${value}, ${spec})` : `${fnName}(${value})`;
       }
-      if (upper === '_MEMGET' && !this.functionNames.has(name)) return this._parseMemGetValue();
+      if (!this.functionNames.has(name) && SPECIAL_FUNCS[upper]) {
+        const start = this.pos;
+        const code = this[SPECIAL_FUNCS[upper]](upper);
+        if (code) return code;
+        this.pos = start;
+      }
+      if (!builtin && !isCurrentFunctionName && !this.functionNames.has(name)) {
+        return this._parseImplicitArrayElement(name);
+      }
       if (!builtin) {
         const args = this._parseCallArguments(name);
         this._matchPunc(')');
         return `(await ${this._buildCall(callableName, args)})`;
       }
-      if (upper === '_MEM') {
-        const memory = this._parseMemArgument();
-        if (memory) return memory;
-      }
       const { values, types } = this._parseArgs();
       const args = values.join(', ');
+      if (upper === 'COMMAND$' && values.length > 0) {
+        this._matchPunc(')');
+        return `_xCommand(${args})`;
+      }
       this._matchPunc(')');
       this.argumentTypes = types;
       if (upper === 'INPUT$' && this.target === 'web' && !args.includes(',')) {
         return `(await _inputKeys(${args}))`;
       }
-      return this._wrapBuiltinCall(upper, fnName, values, types);
+      const call = this._wrapBuiltinCall(upper, fnName, values, types);
+      return ASYNC_FUNCS.has(upper) ? `(await ${call})` : call;
     }
 
     // Check for member access: p1.Name
-    if (this._matchPunc('.')) {
-      let suffix = '';
-      // First dot consumed
-      if (
-        this._check(TokenType.IDENTIFIER) ||
-        this._check(TokenType.KEYWORD)
-      ) {
-        suffix += this._memberAccessFragment(this._advance().value);
-      }
-      // Chained access?
-      while (this._matchPunc('.')) {
-        if (
-          this._check(TokenType.IDENTIFIER) ||
-          this._check(TokenType.KEYWORD)
-        ) {
-          suffix += this._memberAccessFragment(this._advance().value);
-        }
-      }
-      return this._getVarMetadata(name)?.typeName === '_MEM'
-        ? `${storageName}${suffix.toUpperCase()}`
-        : `${storageName}${suffix}`;
+    if (this._checkPunc('.')) {
+      return this._parseMemberPath(storageName, this._getVarMetadata(name)?.typeName === '_MEM');
     }
 
     // FUNCTION and DEF FN without parameters: `x = Total`.
@@ -471,12 +578,13 @@ _parsePrimaryCode() {
 
     // If it's a built-in function (like RND) and no args, call it
     if (builtin && !this._hasVar(name)) {
-      return `${fnName}()`; // e.g. Math.random()
+      return ASYNC_FUNCS.has(upper) ? `(await ${fnName}())` : `${fnName}()`; // e.g. Math.random()
     }
 
     // Auto-declare undefined variables with default values
     // This handles cases where variables are used before explicit declaration
     if (!builtin && !this._hasVar(name) && !isCurrentFunctionName) {
+      this._requireDeclared(name);
       this._addVar(name);
       if (typeof this._defaultMetadataForName === 'function') {
         this._setVarMetadata(name, this._defaultMetadataForName(name, false));
@@ -485,7 +593,8 @@ _parsePrimaryCode() {
         typeof this._defaultInitializerForName === 'function'
           ? this._defaultInitializerForName(name)
           : (name.endsWith('$') ? '""' : '0');
-      this._emitImplicitVariable(storageName, defaultValue);
+      this._emitImplicitVariable(this._resolveStorageName(name), defaultValue);
+      return this._resolveStorageName(name);
     }
 
     // A name the program declared itself wins over a built-in, e.g. CONST TRUE.
@@ -494,6 +603,14 @@ _parsePrimaryCode() {
   this._advance();
   return '0';
 },
+
+  /** The metadata of `list()` at the token `start`, when that is all there is. */
+  _wholeArrayAt(start) {
+    const metadata = this._getVarMetadata(this.tokens[start]?.value);
+    const isWhole =
+      metadata?.kind === 'array' && this.tokens[start + 1]?.value === '(' && this.tokens[start + 2]?.value === ')';
+    return isWhole ? metadata : null;
+  },
 
   /** For LEN(name): the type of a TYPE or number variable, else null. */
   _lengthSpecAt(start) {
@@ -513,6 +630,13 @@ _parseArgs() {
   if (!this._check(TokenType.PUNCTUATION) || this._peek()?.value !== ')') {
     do {
       this._matchPunc('#'); // INPUT$(1, #1)
+      if (this._checkPunc(',')) {
+        // _INPUTBOX$(, "text"): an argument that is left out.
+        values.push('undefined');
+        types.push(null);
+        continue;
+      }
+      if (this._checkPunc(')')) break;
       values.push(this._parseExpr());
       types.push(this.exprType);
     } while (this._matchPunc(','));

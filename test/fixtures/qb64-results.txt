@@ -1,0 +1,767 @@
+' Programs and what QB64 2.1 printed for them. One block is a `## name` line, the
+' program, and a `=>` line with the output (as JSON, or its SHA-1 when it is long).
+
+## errsub-1
+ON ERROR GOTO h
+CALL s
+PRINT "after"
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+SUB s
+ERROR 5
+PRINT "in sub"
+END SUB
+=> "err 5 \nin sub\nafter\n"
+
+## rnd-1
+PRINT RND; RND; RND(0); RND(-5); RND: RANDOMIZE 10: PRINT RND; RND: RANDOMIZE USING 5: PRINT RND
+RANDOMIZE 1.5: PRINT RND: PRINT INT(RND * 6) + 1
+SYSTEM
+=> " .7055475  .533424  .533424  .8383257  .2874333 \n .9554761  .5796587 \n .3257257 \n .8066479 \n 1 \n"
+
+## bit-1
+DIM b AS _UNSIGNED _BIT * 4: b = 17: PRINT b: DIM c AS _BIT: c = 1: PRINT c: DIM d AS _BIT * 3: d = 5: PRINT d
+q` = 1: PRINT q`: e`4 = 7: PRINT e`4: f~`4 = 15: PRINT f~`4
+SYSTEM
+=> " 1 \n-1 \n-3 \n-1 \n 7 \n 15 \n"
+
+## suffix-1
+x! = 5: PRINT x: DIM n AS INTEGER: n% = 7: PRINT n: q$ = "a": DIM w AS STRING: w = "z": PRINT w$; q$
+DEFINT A-C
+b = 1.6: PRINT b%; b!: PRINT f(3); f%(3)
+DIM k(3) AS LONG: k(1) = 5: PRINT k&(1)
+SYSTEM
+FUNCTION f% (n)
+f = n * 2.6
+END FUNCTION
+=> " 5 \n 7 \nza\n 2  0 \n 8  8 \n 5 \n"
+
+## cvx-1
+PRINT _CV(LONG, _MK$(LONG, 77)); _CV(_UNSIGNED _INTEGER64, _MK$(_UNSIGNED _INTEGER64, 5)); _CV(_BYTE, CHR$(200)); _CV(SINGLE, _MK$(SINGLE, 1.5)); LEN(_MK$(_BYTE, 1))
+SYSTEM
+=> " 77  5 -56  1.5  1 \n"
+
+## clear-1
+DIM a(3): a(1) = 5: b = 6: c$ = "x": CLEAR : PRINT b; c$; "|"
+SYSTEM
+=> " 0 |\n"
+
+## memx-1
+DIM a(3) AS LONG: a(2) = 9: DIM m AS _MEM: m = _MEMELEMENT(a(2)): PRINT _MEMGET(m, m.OFFSET, LONG); m.SIZE; m.ELEMENTSIZE; m.TYPE
+m = _MEM(a()): PRINT m.SIZE; m.ELEMENTSIZE; m.TYPE: DIM s AS SINGLE: m = _MEM(s): PRINT m.TYPE; m.SIZE: DIM i AS INTEGER: m = _MEM(i): PRINT m.TYPE
+SYSTEM
+=> " 9  4  4  65668 \n 16  4  65668 \n 260  4 \n 130 \n"
+
+## colors-1
+$COLOR:0
+PRINT Red; LightBlue; HighMagenta; Bright; Blink
+SYSTEM
+=> " 4  9  0  0  16 \n"
+
+## everycase-1
+SELECT EVERYCASE 5
+CASE 5: PRINT "a"
+CASE IS > 2: PRINT "b"
+CASE ELSE: PRINT "c"
+END SELECT
+SELECT CASE 1
+CASE 1: PRINT "a": EXIT SELECT: PRINT "b"
+END SELECT
+SELECT EVERYCASE 5
+CASE 5: PRINT "a": EXIT CASE: PRINT "zz"
+CASE 4 TO 6: PRINT "b"
+END SELECT
+SYSTEM
+=> "a\nb\na\na\nb\n"
+
+## dfexit-1
+PRINT "a": GOSUB a: PRINT "end": SYSTEM
+a: PRINT "in": RETURN b
+b: PRINT "b": SYSTEM
+=> "a\nin\nb\n"
+
+## screenfn-1
+PRINT "x"
+SYSTEM
+=> "x\n"
+
+## ascassign-1
+a$ = "abc": ASC(a$, 2) = 88: PRINT a$: ASC(a$) = 65: PRINT a$: MID$(a$, 2) = "12345": PRINT a$: MID$(a$, 3, 1) = "": PRINT a$
+SYSTEM
+=> "aXc\nAXc\nA12\nA12\n"
+
+## recsize-1
+TYPE t
+a AS INTEGER
+b AS STRING * 3
+c AS DOUBLE
+END TYPE
+DIM x AS t, y(4) AS t: PRINT LEN(x); LEN(y(1)); LEN(y())
+SYSTEM
+=> " 13  13  65 \n"
+
+## constx-1
+CONST a = 5 * 2 + _PI, c$ = "x" + "y", d = _RGB32(1, 2, 3), e = SQR(16), f& = &HFF: PRINT a; c$; d; e; f&: CONST g = a > 3, h = 7 MOD 4: PRINT g; h
+SYSTEM
+=> " 13.1415926535898 xy 4278256131  4  255 \n-1  3 \n"
+
+## timer-1
+a = TIMER(.001): b = TIMER: PRINT a > 0; b > 0
+t& = _FREETIMER: PRINT t&: ON TIMER(t&, .05) h: TIMER(t&) ON
+FOR i = 1 TO 20: _DELAY .02: NEXT: TIMER(t&) OFF: TIMER(t&) FREE: PRINT n > 1: SYSTEM
+SUB h
+SHARED n
+n = n + 1
+END SUB
+=> "-1 -1 \n 1 \n-1 \n"
+
+## retl-2
+GOSUB a: PRINT "no": SYSTEM
+b: PRINT "b": SYSTEM
+a: PRINT "a": RETURN b
+=> "a\nb\n"
+
+## printf-2
+OPEN "t.txt" FOR OUTPUT AS #1
+PRINT #1, 1, 2, "a": PRINT #1, "a"; "b";: PRINT #1, "c": PRINT #1, "x",: PRINT #1, "y": PRINT #1, TAB(5); "t"; SPC(2); "u": PRINT #1,: PRINT #1, "aaaaaaaaaaaaaaaaaa", "b"
+WRITE #1, 1, "a b", -2.5, 1E+20: WRITE #1,: PRINT #1, USING "##.#"; 1.25; 2.5: PRINT #1, USING "&!"; "ab"; "cd";: PRINT #1, "|"
+CLOSE : OPEN "t.txt" FOR INPUT AS #1: DO UNTIL EOF(1): LINE INPUT #1, a$: PRINT "[" + a$ + "]": LOOP: CLOSE
+WRITE 1, "a b", -2.5, 1E+20, 123456789#: WRITE
+SYSTEM
+=> "[ 1             2            a]\n[abc]\n[x             y]\n[    t  u]\n[]\n[aaaaaaaaaaaaaaaaaa          b]\n[1,\"a b\",-2.5,1E+20]\n[]\n[ 1.3 2.5]\n[abc|]\n1,\"a b\",-2.5,1E+20,123456789\n\n"
+
+## mbf-2
+a$ = MKSMBF$(1.5): PRINT CVSMBF(a$); LEN(a$); ASC(a$, 4); ASC(a$, 3): b$ = MKDMBF$(-2.25): PRINT CVDMBF(b$); LEN(b$)
+PRINT _CV(LONG, _MK$(LONG, 77)); _CV(_UNSIGNED INTEGER, _MK$(INTEGER, -1)); _CV(_INTEGER64, _MK$(_INTEGER64, -5)); LEN(_MK$(_FLOAT, 1))
+SYSTEM
+=> " 1.5  4  129  64 \n-2.25  8 \n 77  65535 -5  32 \n"
+
+## subs-2
+DEFINT A-Z
+STATIC1: c: c: PRINT q(3)
+DIM AS INTEGER a1, b1: DIM AS STRING s1, s2: a1 = 2.6: s1 = "x": PRINT a1; s1
+SYSTEM
+SUB c STATIC: n = n + 1: PRINT n: END SUB
+FUNCTION q& (x AS LONG): q& = x * 100000: END FUNCTION
+=> " 1 \n 2 \n 300000 \n 3 x\n"
+
+## sizes-2
+DIM a AS _FLOAT, b AS _BYTE, c AS _INTEGER64, d AS _OFFSET, e AS _UNSIGNED INTEGER, f AS STRING * 7, g(5) AS INTEGER, h AS _MEM
+PRINT LEN(a); LEN(b); LEN(c); LEN(d); LEN(e); LEN(f); LEN(g()); LEN(g(1)); LEN(h)
+SYSTEM
+=> " 32  1  8  8  2  7  12  2  56 \n"
+
+## readerr-2
+ON ERROR GOTO h
+READ a, b$, c: PRINT a; b$; c: READ d: PRINT "d"; d: RESTORE q: READ e: PRINT e
+DATA 1.5, hello world , "3"
+q: DATA 7
+SYSTEM
+h: PRINT "err"; ERR; _ERRORMESSAGE$: RESUME NEXT
+=> "err 2 Syntax error\n 1.5 hello world 0 \nerr 2 Syntax error\nd 0 \n 7 \n"
+
+## dots-2
+my.var = 5: a.b$ = "x": PRINT my.var; a.b$: x.y% = 3.7: PRINT x.y%
+SYSTEM
+=> " 5 x\n 4 \n"
+
+## swapredim-2
+REDIM a(3) AS INTEGER: a(2) = 7: REDIM _PRESERVE a(5) AS INTEGER: PRINT a(2); UBOUND(a): REDIM _PRESERVE a(1 TO 5) AS INTEGER: PRINT a(2); LBOUND(a)
+x$ = "ab": y$ = "cd": SWAP x$, y$: PRINT x$; y$: MID$(x$, 1, 1) = "ZZ": PRINT x$: LSET x$ = "q": PRINT "["; x$; "]": RSET x$ = "q": PRINT "["; x$; "]"
+DIM t(2, 3): PRINT UBOUND(t, 2); UBOUND(t): ERASE a: PRINT "ok"
+SYSTEM
+=> " 7  5 \n 0  1 \ncdab\nZd\n[q ]\n[ q]\n 3  2 \nok\n"
+
+## strcmp-3
+PRINT _STRCMP("a", "B"); _STRICMP("a", "B"); _STRICMP("AB", "ab"); _STRCMP("abc", "ab")
+a$ = "a": b$ = "B": IF a$ < b$ THEN PRINT "lt" ELSE PRINT "ge"
+c = a$ < b$: PRINT c
+SYSTEM
+=> " 1 -1  0  1 \nge\n 0 \n"
+
+## img1-3
+i& = _NEWIMAGE(20, 10, 32): _DEST i&: _SOURCE i&: a = _WIDTH(i&): b = _HEIGHT(i&): c = _PIXELSIZE(i&): d = (_DEST = i&)
+PSET (3, 3), _RGB32(1, 2, 3): c~& = POINT(3, 3): d~& = POINT(0, 0): e~& = _DEFAULTCOLOR: LINE (0, 0)-(5, 5), _RGB32(9, 9, 9), BF: f~& = POINT(5, 5): g~& = POINT(6, 5)
+_DEST _CONSOLE: PRINT a; b; c; d: PRINT c~&; d~&; e~&; f~&; g~&
+SYSTEM
+=> " 20  10  4 -1 \n 4278256131  0  4294967295  4278782217  0 \n"
+
+## img2-3
+j& = _NEWIMAGE(20, 10, 13): _DEST j&: _SOURCE j&: PSET (1, 1), 5: k = POINT(1, 1): l~& = _RGB(255, 0, 0): m~& = _PALETTECOLOR(1): fw = _FONTWIDTH: fh = _FONTHEIGHT: pw = _PRINTWIDTH("abc")
+_DEST _CONSOLE: PRINT k; l~&; m~&; fw; fh; pw: PRINT _FONTWIDTH(16); _FONTHEIGHT(16); _FONTHEIGHT(8)
+SYSTEM
+=> " 5  40  4278190250  8  8  24 \n 8  16  8 \n"
+
+## img3-3
+t& = _NEWIMAGE(40, 10, 0): _DEST t&: COLOR 14, 1: LOCATE 3, 5: PRINT "Hi";: a = CSRLIN: b = POS(0): _SOURCE t&: c = SCREEN(3, 5): d = SCREEN(3, 5, 1): w = _WIDTH: h = _HEIGHT: p = _PIXELSIZE: LOCATE 10, 1: PRINT "end": PRINT "x": e = SCREEN(8, 1): f = SCREEN(9, 1): q = CSRLIN
+_DEST _CONSOLE: PRINT a; b; c; d; w; h; p: PRINT e; f; q
+SYSTEM
+=> " 3  7  72  30  40  10  0 \n 120  32  9 \n"
+
+## img6-3
+i& = _NEWIMAGE(20, 20, 32): j& = _NEWIMAGE(40, 40, 32): _DEST i&: LINE (0, 0)-(9, 9), _RGB32(10, 20, 30), BF: LINE (10, 10)-(19, 19), _RGBA32(200, 100, 50, 128), BF
+_DEST j&: CLS , _RGB32(255, 255, 255): _PUTIMAGE (5, 5), i&: _SOURCE j&: a~& = POINT(5, 5): b~& = POINT(15, 15): c~& = POINT(25, 25): _PUTIMAGE (0, 0)-(39, 39), i&: d~& = POINT(19, 19): e~& = POINT(20, 20): f~& = POINT(39, 39)
+_DONTBLEND: CLS: _PUTIMAGE (0, 0), i&: g~& = POINT(15, 15): _BLEND: _PUTIMAGE (30, 30), i&, j&, (0, 0)-(4, 4): h~& = POINT(34, 34): k~& = POINT(35, 35)
+COLOR _RGB32(1, 2, 3), _RGB32(4, 5, 6): _PRINTSTRING (0, 0), CHR$(219): l~& = POINT(1, 1): _PRINTSTRING (0, 0), " ": m~& = POINT(1, 1): _PRINTMODE _KEEPBACKGROUND: _PRINTSTRING (0, 0), " ": n = _PRINTMODE
+_DEST _CONSOLE: PRINT HEX$(a~&); " "; HEX$(b~&); " "; HEX$(c~&); " "; HEX$(d~&); " "; HEX$(e~&); " "; HEX$(f~&); " "; HEX$(g~&); " "; HEX$(h~&); " "; HEX$(k~&); " "; HEX$(l~&); " "; HEX$(m~&); n
+SYSTEM
+=> "FF0A141E FFB1988B FFFFFFFF FF0A141E FF8A6551 FFB1988B 80643219 FF0A141E FF000000 FF010203 FF040506 1 \n"
+
+## img4-3
+i& = _NEWIMAGE(100, 100, 32): _DEST i&: _SOURCE i&
+CIRCLE (50, 50), 20, _RGB32(255, 0, 0): n = 0: FOR y = 0 TO 99: FOR x = 0 TO 99: IF POINT(x, y) <> 0 THEN n = n + 1: h = (h * 31 + x * 7 + y) MOD 65521
+NEXT: NEXT: PAINT (50, 50), _RGB32(0, 255, 0), _RGB32(255, 0, 0): m = 0: FOR y = 0 TO 99: FOR x = 0 TO 99: IF POINT(x, y) = _RGB32(0, 255, 0) THEN m = m + 1
+NEXT: NEXT
+CLS: LINE (10, 5)-(60, 47), _RGB32(1, 1, 1): h2 = 0: FOR y = 0 TO 99: FOR x = 0 TO 99: IF POINT(x, y) = _RGB32(1, 1, 1) THEN n2 = n2 + 1: h2 = (h2 * 31 + x * 7 + y) MOD 65521
+NEXT: NEXT
+CLS: LINE (0, 0)-(40, 0), _RGB32(1, 1, 1), , &HF0F0: s$ = "": FOR x = 0 TO 20: IF POINT(x, 0) = _RGB32(1, 1, 1) THEN s$ = s$ + "1" ELSE s$ = s$ + "0"
+NEXT: z~& = POINT(90, 90)
+_DEST _CONSOLE: PRINT n; h; m; n2; h2: PRINT s$; z~&
+SYSTEM
+=> " 112  5307  1197  51  59267 \n111100001111000011110 4278190080 \n"
+
+## img5-3
+i& = _NEWIMAGE(100, 100, 32): _DEST i&: _SOURCE i&: c~& = _RGB32(1, 1, 1)
+WINDOW (0, 0)-(10, 10): PSET (5, 5), c~&: WINDOW: FOR y = 0 TO 99: FOR x = 0 TO 99: IF POINT(x, y) = c~& THEN a$ = a$ + STR$(x) + STR$(y)
+NEXT: NEXT: a$ = a$ + "|": CLS
+VIEW (10, 10)-(50, 50): PSET (5, 5), c~&: p1 = POINT(0): VIEW: FOR y = 0 TO 99: FOR x = 0 TO 99: IF POINT(x, y) = c~& THEN a$ = a$ + STR$(x) + STR$(y)
+NEXT: NEXT: a$ = a$ + "|": CLS
+CIRCLE (50, 50), 20, c~&, 0, 1.57: n = 0: FOR y = 0 TO 99: FOR x = 0 TO 99: IF POINT(x, y) = c~& THEN n = n + 1
+NEXT: NEXT: CLS: CIRCLE (50, 50), 20, c~&, , , .5: m = 0: ymin = 99: FOR y = 0 TO 99: FOR x = 0 TO 99: IF POINT(x, y) = c~& THEN m = m + 1: IF y < ymin THEN ymin = y
+NEXT: NEXT: CLS: PSET (50, 50), c~&: DRAW "C" + STR$(c~&) + "R10 D5 L3 U2 BR4 E5": o = 0: FOR y = 0 TO 99: FOR x = 0 TO 99: IF POINT(x, y) = c~& THEN o = o + 1
+NEXT: NEXT
+_DEST _CONSOLE: PRINT a$: PRINT p1; n; m; ymin; o
+SYSTEM
+=> " 50 50| 15 15|\n 5  27  88  40  27 \n"
+
+## events-3
+DIM SHARED n: ON TIMER(.2) GOSUB t: TIMER ON: s = TIMER(.001): DO: _LIMIT 100: LOOP UNTIL n >= 3 OR TIMER(.001) - s > 3: TIMER OFF: PRINT n
+id = _FREETIMER: PRINT id: ON TIMER(id, .1) k: TIMER(id) ON: _DELAY .5: TIMER(id) FREE: PRINT n > 5
+SYSTEM
+t: n = n + 1: RETURN
+SUB k: n = n + 5: END SUB
+=> " 3 \n 1 \n-1 \n"
+
+## pals-4
+j& = _NEWIMAGE(20, 10, 13): _DEST _CONSOLE: FOR k = 0 TO 255: PRINT RIGHT$("00000000" + HEX$(_PALETTECOLOR(k, j&)), 6);: NEXT: PRINT
+j& = _NEWIMAGE(20, 10, 9): FOR k = 0 TO 15: PRINT RIGHT$("00000000" + HEX$(_PALETTECOLOR(k, j&)), 6);: NEXT: PRINT
+_DEST j&: FOR k = 0 TO 63: PALETTE 1, k: a$ = a$ + RIGHT$("00000000" + HEX$(_PALETTECOLOR(1, j&)), 6): NEXT: _DEST _CONSOLE: PRINT a$
+SYSTEM
+=> sha1:b66caa883dafa3304879c8f7671e62f0d61dc54e
+
+## rndu-4
+RANDOMIZE USING 5: PRINT RND: RANDOMIZE 5: PRINT RND: PRINT RND(-1); RND(0); RND(-2.5): FOR i = 1 TO 3: PRINT RND;: NEXT: PRINT
+SYSTEM
+=> " .3257257 \n .2428662 \n .224007  .224007  .3383257 \n .7874333  .3604596  .3178332 \n"
+
+## fonts-4
+i& = _NEWIMAGE(8, 16, 256): _DEST i&: _SOURCE i&
+FOR f = 8 TO 16 STEP 2
+IF f = 8 OR f = 14 OR f = 16 THEN
+_FONT f: _DEST _CONSOLE: PRINT "F"; f: _DEST i&
+FOR c = 0 TO 255
+_PRINTSTRING (0, 0), CHR$(c): s$ = ""
+FOR y = 0 TO f - 1: b = 0: FOR x = 0 TO 7: b = b * 2: IF POINT(x, y) = 15 THEN b = b + 1
+NEXT: s$ = s$ + RIGHT$("0" + HEX$(b), 2): NEXT
+_DEST _CONSOLE: PRINT s$: _DEST i&
+NEXT
+END IF
+NEXT
+SYSTEM
+=> sha1:1c1763d889467c9ebdb2594585a280957b7477d7
+
+## style-4
+i& = _NEWIMAGE(30, 30, 32): _DEST i&: _SOURCE i&: c~& = _RGB32(1, 1, 1): LINE (2, 2)-(20, 12), c~&, B, &HF0F0: LINE (25, 1)-(5, 28), c~&, , &HAAAA: CIRCLE (15, 15), 9, c~&, -1, -4, .7: PAINT (15, 13), _RGB32(2, 2, 2), c~&: CIRCLE (15, 15), 13, c~&, 5, 1
+s$ = "": FOR y = 0 TO 29: FOR x = 0 TO 29: p~& = POINT(x, y): IF p~& = c~& THEN s$ = s$ + "#" ELSE IF p~& = _RGB32(2, 2, 2) THEN s$ = s$ + "+" ELSE s$ = s$ + "."
+NEXT: s$ = s$ + CHR$(10): NEXT: _DEST _CONSOLE: PRINT s$
+SYSTEM
+=> "++++++++++++++++++++++++++++++\n+++++++++++++++++++++++++#++++\n++####++++####++++###+++++++++\n++#+++++++++++++++++#+++#+++++\n++#+++++++++++++++++#+++++++++\n++++++++++++++++++++#+##++++++\n++++++++++++++++++++++++#+++++\n+++++++++++++++++++++#+++#++++\n++++++++++++++++++++++++++#+++\n++#++++++++#########+++++++#++\n++#++++++##+++++++++##+++++#++\n++#+++++#+++++++++#+#++++++#++\n++###++#+####++++####+++++++#+\n+++++++#++++++++###+++++++++#+\n++++++#+++++++++#+++++++++++#+\n++++++#++++++++#++++++++++++#+\n++++++#+++++++#+++++++++++++#+\n+++++++#+++++#++++++++++++++#+\n+++++++#++++#+++++++++++++++#+\n++++++++#++##++++++++++++++#++\n++++++++++#++++++++++++++++#++\n++++++++++#++++++++++++++++#++\n++++++++++++++++++++++++++#+++\n+++++++++#+++++++++++++++#++++\n++++++++++++++++++++++++#+++++\n+++++++#+++++++++++++++#++++++\n++++++++++++++++++++++#+++++++\n++++++#+++++++++++++##++++++++\n++++++++++++++++++++++++++++++\n++++++++++++++++++++++++++++++\n\n"
+
+## wrap-4
+i& = _NEWIMAGE(20, 5, 0): _DEST i&: _SOURCE i&: PRINT "0123456789012345678901234": a = CSRLIN: b = POS(0): PRINT "0123456789012345678";: PRINT "abc";: c = CSRLIN: d = POS(0): PRINT: PRINT 1, 2, 3: PRINT "x": e = CSRLIN: s$ = "": FOR y = 1 TO 5: FOR x = 1 TO 20: s$ = s$ + CHR$(SCREEN(y, x)): NEXT: s$ = s$ + "|": NEXT
+VIEW PRINT 2 TO 3: PRINT "p": PRINT "q": PRINT "r": f = CSRLIN: CLS 2: t$ = "": FOR y = 1 TO 5: FOR x = 1 TO 20: t$ = t$ + CHR$(SCREEN(y, x)): NEXT: t$ = t$ + "|": NEXT
+_DEST _CONSOLE: PRINT a; b; c; d; e; f: PRINT s$: PRINT t$
+SYSTEM
+=> " 3  1  4  4  4  3 \n 2                  | 3                  |x                   |                    |                    |\n 2                  |                    |                    |                    |                    |\n"
+
+## draws-4
+i& = _NEWIMAGE(40, 40, 256): _DEST i&: _SOURCE i&: PSET (20, 20), 4: DRAW "BM10,10 C3 R8 D8 L8 U8 BF4 P5,3 BM20,20 S8 E3 S4 TA45 U6 TA0 A1 U5 A0 NR4 M+3,-2 BL3 F2"
+s$ = "": FOR y = 0 TO 39: FOR x = 0 TO 39: s$ = s$ + MID$(".123456789", POINT(x, y) + 1, 1): NEXT: s$ = s$ + CHR$(10): NEXT: _DEST _CONSOLE: PRINT s$
+SYSTEM
+=> sha1:8319eb7dc619e7bb1ed4475ac995efe97e6a220b
+
+## stretch-4
+i& = _NEWIMAGE(7, 5, 256): _DEST i&: FOR y = 0 TO 4: FOR x = 0 TO 6: PSET (x, y), 1 + (x * 2 + y * 3) MOD 9: NEXT: NEXT: j& = _NEWIMAGE(40, 30, 256): _DEST j&: _SOURCE j&
+_PUTIMAGE (0, 0)-(16, 11), i&: _PUTIMAGE (39, 0)-(20, 3), i&: _PUTIMAGE (0, 13)-(6, 17), i&, j&, (6, 0)-(0, 4): _PUTIMAGE (10, 13)-(12, 15), i&: _PUTIMAGE (30, 20), i&, , (1, 1)-(3, 3): _PUTIMAGE (36, 26), i&: _PUTIMAGE (-3, 20)-(6, 29), i&: _PUTIMAGE (15, 20)-(20, 25), i&, j&, (2, 1)
+s$ = "": FOR y = 0 TO 29: FOR x = 0 TO 39: s$ = s$ + MID$(".123456789", POINT(x, y) + 1, 1): NEXT: s$ = s$ + CHR$(10): NEXT: _DEST _CONSOLE: PRINT s$
+SYSTEM
+=> "11133557779922444...44422299977555333111\n11133557779922444...77755533311888666444\n11133557779922444...44422299977555333111\n44466881113355777...77755533311888666444\n44466881113355777.......................\n77799224446688111.......................\n77799224446688111.......................\n11133557779922444.......................\n11133557779922444.......................\n44466881113355777.......................\n44466881113355777.......................\n44466881113355777.......................\n........................................\n4297531...174...........................\n7531864...741...........................\n1864297...417...........................\n4297531.................................\n7531864.................................\n........................................\n........................................\n5779244........81357..........681.......\n5779244........24681..........924.......\n8113577........57924..........357.......\n8113577........81357....................\n2446811.................................\n2446811.................................\n5779244.............................1357\n5779244.............................4681\n8113577.............................7924\n8113577.............................1357\n\n"
+
+## clearc-4
+i& = _NEWIMAGE(4, 1, 32): _DEST i&: _SOURCE i&: PSET (0, 0), _RGB32(255, 0, 255): PSET (1, 0), _RGB32(1, 2, 3): _CLEARCOLOR _RGB32(255, 0, 255), i&: a~& = POINT(0, 0): _SETALPHA 100, , i&: b~& = POINT(1, 0): c~& = POINT(2, 0): d& = _CLEARCOLOR(i&)
+j& = _NEWIMAGE(4, 1, 256): _CLEARCOLOR 5, j&: e = _CLEARCOLOR(j&): f~& = _RGB(250, 5, 5, j&): g = _RED(4, j&): h = _BLEND(i&): _DONTBLEND i&: k = _BLEND(i&): l = _RED(_RGB32(9, 8, 7), i&)
+_DEST j&: PSET (0, 0), 5: PSET (1, 0), 6: _DEST i&: CLS: m~& = POINT(0, 0): _BLEND i&: _PUTIMAGE (0, 0), j&: n~& = POINT(0, 0): o~& = POINT(1, 0)
+_DEST _CONSOLE: PRINT HEX$(a~&); " "; HEX$(b~&); " "; HEX$(c~&); " "; HEX$(d&); e; f~&; g; h; k; l; HEX$(m~&); " "; HEX$(n~&); " "; HEX$(o~&)
+SYSTEM
+=> "FF00FF 64010203 64000000 0 5  40  170 -1  0  9 FF000000 FF000000 FFAA5500\n"
+
+## tri-4
+i& = _NEWIMAGE(8, 8, 256): _DEST i&: FOR y = 0 TO 7: FOR x = 0 TO 7: PSET (x, y), 1 + (x + y) MOD 9: NEXT: NEXT: j& = _NEWIMAGE(24, 20, 256): _DEST j&: _SOURCE j&: _MAPTRIANGLE (0, 0)-(7, 0)-(0, 7), i& TO(1, 1)-(20, 3)-(5, 18), j&
+s$ = "": FOR y = 0 TO 19: FOR x = 0 TO 23: s$ = s$ + MID$(".123456789", POINT(x, y) + 1, 1): NEXT: s$ = s$ + CHR$(10): NEXT: _DEST _CONSOLE: PRINT s$
+SYSTEM
+=> "........................\n.1......................\n.11222334445............\n.22333444445556667788...\n..223344455666777888....\n..33444445556677788.....\n..3344455666777778......\n..334445556677788.......\n...4555666777778........\n...445566677788.........\n...55666667778..........\n...5566677888...........\n....66667778............\n....6677888.............\n....667778..............\n....77888...............\n.....788................\n.....88.................\n.....8..................\n........................\n\n"
+
+## drawcol-5
+SCREEN 13
+COLOR 4
+DRAW "R5"
+_DEST _CONSOLE: PRINT POINT(160, 100); POINT(163, 100): _DEST 0
+PSET (10, 10), 3
+DRAW "R5"
+_DEST _CONSOLE: PRINT POINT(13, 10): _DEST 0
+COLOR 6
+DRAW "R5"
+_DEST _CONSOLE: PRINT POINT(18, 10): _DEST 0
+LINE (0, 0)-(5, 0)
+_DEST _CONSOLE: PRINT POINT(2, 0): _DEST 0
+SCREEN _NEWIMAGE(320, 200, 32)
+COLOR _RGB32(255, 200, 0)
+DRAW "BM50,50R5"
+_DEST _CONSOLE: PRINT HEX$(POINT(52, 50)): _DEST 0
+SYSTEM
+=> " 15  15 \n 3 \n 3 \n 6 \nFFFFFFFF\n"
+
+## pie-5
+SCREEN 13
+CIRCLE (80, 110), 60, 4, -.0001, -1.5
+PAINT (90, 100), 2, 4
+_DEST _CONSOLE: PRINT POINT(90, 100); POINT(10, 190); POINT(200, 20); POINT(139, 110); POINT(80, 61); POINT(80, 60); POINT(84, 60); POINT(84, 61): _DEST 0
+CLS
+CIRCLE (100, 100), 40, 4, 0, _PI / 2
+_DEST _CONSOLE: PRINT POINT(140, 100); POINT(100, 67); POINT(100, 66); POINT(60, 100); POINT(128, 77); POINT(128, 76); POINT(128, 72): _DEST 0
+CLS
+CIRCLE (100, 100), 40, 4, 0, _PI / 2, 1
+_DEST _CONSOLE: PRINT POINT(140, 100); POINT(100, 60); POINT(60, 100); POINT(128, 72); POINT(100, 61): _DEST 0
+SYSTEM
+=> " 2  2  2  4  2  2  2  4 \n 4  4  0  0  0  4  0 \n 4  4  0  0  0 \n"
+
+## pies-6
+SCREEN 13
+CIRCLE (80, 110), 60, 4, -.0001, -1.5, 1
+PAINT (90, 100), 2, 4
+a = POINT(10, 190): CLS
+CIRCLE (80, 100), 60, 4, -5.7, -.6
+PAINT (90, 100), 2, 4
+b = POINT(10, 190): CLS
+CIRCLE (80, 110), 60, 4, -.01, -1.5
+PAINT (90, 100), 2, 4
+c = POINT(10, 190): CLS
+CIRCLE (80, 110), 60, 4, -.5, -1.5
+PAINT (90, 90), 2, 4
+d = POINT(10, 190): CLS
+CIRCLE (100, 100), 40, 4, 0, _PI / 2
+_DEST _CONSOLE: PRINT a; b; c; d; POINT(120, 71); POINT(80, 129)
+_DEST 0: CLS
+CIRCLE (100, 100), 20, 4, 3 * _PI / 2, _PI / 2
+_DEST _CONSOLE: PRINT POINT(120, 100); POINT(80, 100)
+SYSTEM
+=> " 2  2  2  2  4  0 \n 4  0 \n"
+
+## lab-9
+Foo
+Foo: PRINT 1
+Foo: PRINT 2
+PRINT "x"
+SYSTEM
+SUB Foo
+PRINT "s";
+END SUB
+=> "ss 1 \ns 2 \nx\n"
+
+## byval-9
+byval "a"
+SYSTEM
+SUB byval (a$)
+PRINT a$
+END SUB
+=> "a\n"
+
+## rel-9
+IF 1 =< 2 AND 3 => 2 AND 1 >< 2 THEN PRINT "ok"
+SYSTEM
+=> "ok\n"
+
+## getn-9
+f = 1: OPEN "a.bin" FOR BINARY AS #1: a$ = "abc": PUT f, 1, a$: b$ = "   ": GET f, 1, b$: PRINT b$
+SYSTEM
+=> "abc\n"
+
+## types-10
+a% = 5: b! = 1.5: c# = 2.5
+p a%: PRINT a%
+p b!: PRINT b!
+q (c#): PRINT c#
+SYSTEM
+SUB p (x AS LONG)
+x = x + 1
+PRINT x;
+END SUB
+SUB q (x AS DOUBLE)
+x = x + 1
+END SUB
+=> " 6  5 \n 3  1.5 \n 2.5 \n"
+
+## types2-10
+DIM z(5) AS INTEGER, t(5) AS SINGLE
+i = 1: z(1) = 7
+p z(i), i: PRINT z(1); z(2); i
+r t(i): PRINT t(2)
+SYSTEM
+SUB p (x AS LONG, i)
+i = 2: x = x + 1
+END SUB
+SUB r (x)
+x = 9
+END SUB
+=> " 7  0  2 \n 9 \n"
+
+## cmp-12
+a$ = "apple": b$ = "apples": e$ = ""
+PRINT a$ < b$; b$ < a$; a$ > b$; b$ > a$; e$ < a$; a$ <= b$; a$ >= b$; e$ > a$
+SYSTEM
+=> "-1  0  0 -1 -1 -1  0  0 \n"
+
+## fixed-12
+DIM f AS STRING * 4
+e$ = ""
+PRINT ASC(f); LEN(f); f = e$; f = SPACE$(4)
+f = "ab"
+PRINT ASC(f, 3)
+SYSTEM
+=> " 0  4  0  0 \n 32 \n"
+
+## undecl-12
+PRINT d(3); LBOUND(d); UBOUND(d)
+x = nofunc(2)
+PRINT x
+SYSTEM
+=> " 0  0  10 \n 0 \n"
+
+## unsig-12
+u~& = 5: PRINT -u~&
+u~% = 5: PRINT -u~%
+PRINT 1 - 2~&
+i% = 5: PRINT -i%; -(-32768%)
+SYSTEM
+=> " 4294967291 \n-5 \n-1 \n-5  32768 \n"
+
+## using-12
+PRINT USING "##.##^^^^"; 1234.5
+SYSTEM
+=> " 1.23E+03\n"
+
+## quoted-13
+OPEN "q1.tmp" FOR OUTPUT AS #1
+PRINT #1, CHR$(34) + "A,B" + CHR$(34) + "," + CHR$(34) + "Q" + CHR$(34) + CHR$(34) + "R" + CHR$(34) + ",12"
+WRITE #1, "Q" + CHR$(34) + "R", 5
+CLOSE
+OPEN "q1.tmp" FOR INPUT AS #1
+INPUT #1, a$, b$, n: PRINT a$; "|"; b$; "|"; n
+LINE INPUT #1, l$: PRINT l$
+CLOSE: KILL "q1.tmp"
+SYSTEM
+=> "A,B|Q| 12 \n\"Q\"R\",5\n"
+
+## twice-13
+ON ERROR GOTO h
+OPEN "q3.tmp" FOR BINARY AS #1
+OPEN "q3.tmp" FOR BINARY AS #2
+PRINT "both"
+CLOSE: KILL "q3.tmp"
+SYSTEM
+h: PRINT "error"; ERR: RESUME NEXT
+=> "both\n"
+
+## loc-13
+OPEN "q2.tmp" FOR OUTPUT AS #1: PRINT #1, "ABCDE";: CLOSE
+OPEN "q2.tmp" FOR INPUT AS #1
+PRINT LOF(1); INPUT$(3, #1); LOC(1); SEEK(1)
+CLOSE
+OPEN "q2.tmp" FOR BINARY AS #1
+PRINT LOF(1); INPUT$(3, #1); LOC(1); SEEK(1)
+CLOSE: KILL "q2.tmp"
+SYSTEM
+=> " 5 ABC 0  4 \n 5 ABC 3  4 \n"
+
+## infstr-13
+x# = 1E+308: x# = x# * 100
+s! = 1E+30: s! = s! * s!
+PRINT "["; STR$(x#); "]["; STR$(s!); "]["; STR$(-x#); "]"
+f## = x#: PRINT "["; STR$(f##); "]"; f##
+PRINT 10 ^ 1000; "|"; s!; "|"; x#; "|"; x# - x#; "|"
+SYSTEM
+=> "[ INF][ INF][-INF]\n[ INF] INF\n INF| INF| INF| NAN|\n"
+
+## hexneg-14
+i& = 2: j% = 2: k&& = 2
+PRINT HEX$(-i&); " "; HEX$(-j%); " "; HEX$(-k&&); " "; HEX$(-2); " "; HEX$(-70000); " "; HEX$(0 - i&); " "; HEX$(i& - 4)
+l& = -2: PRINT HEX$(l&); " "; OCT$(l&); " "; OCT$(-l& - 4)
+s! = -2: PRINT HEX$(s!)
+SYSTEM
+=> "FFFE FFFE FFFE FFFE FFFEEE90 FFFE FFFE\nFFFFFFFE 37777777776 177776\nFFFFFFFE\n"
+
+## h1-15
+i& = 2: j% = 2: k&& = 2: s! = 2: b%% = 2
+PRINT HEX$(NOT i&); " "; HEX$(NOT j%); " "; HEX$(NOT k&&); " "; HEX$(NOT s!); " "; HEX$(-i& AND -1); " "; HEX$(i& OR -8)
+PRINT HEX$((-i&)); " "; HEX$(-s!); " "; HEX$(-b%%); " "; HEX$(-2&); " "; HEX$(-2%); " "; HEX$(-2&&); " "; HEX$(-2.0); " "; HEX$(-40000)
+l& = -2: j% = -2: k&& = -2: b%% = -2
+PRINT HEX$(l&); " "; HEX$((l&)); " "; HEX$(j%); " "; HEX$(k&&); " "; HEX$(b%%); " "; HEX$(CLNG(l&)); " "; HEX$(CINT(l&)); " "; HEX$(ABS(l&) - 4); " "; HEX$(INT(l&)); " "; HEX$(FIX(l&))
+u~& = 5: PRINT HEX$(-u~&); " "; HEX$(u~& - 6); " "; HEX$(j% * 2); " "; HEX$(j% + j%); " "; HEX$(l& \ 1); " "; HEX$(l& MOD 5); " "; HEX$(l& / 1)
+CONST C = -2, D& = -2
+PRINT HEX$(C); " "; HEX$(D&); " "; HEX$(f&); " "; HEX$(g%); " "; HEX$(i& = 2); " "; HEX$(-1); " "; HEX$(_SHL(l&, 1)); " "; HEX$(SGN(l&)); " "; HEX$(VAL("-2")); " "; HEX$(CVL(MKL$(-2))); " "; HEX$(CVI(MKI$(-2)))
+PRINT OCT$(-i&); " "; OCT$(j%); " "; OCT$(k&&); " "; _BIN$(j%)
+SYSTEM
+FUNCTION f&: f& = -2: END FUNCTION
+FUNCTION g%: g% = -2: END FUNCTION
+=> "FFFD FFFD FFFD FFFD FFFE FFFA\nFFFE FFFFFFFE FFFE FFFFFFFE FFFE FFFE FFFFFFFE FFFF63C0\nFFFFFFFE FFFFFFFE FFFE FFFFFFFFFFFFFFFE FE FFFFFFFE FFFE FFFE FFFFFFFE FFFFFFFE\nFFFFFFFB FFFFFFFF FFFC FFFC FFFE FFFE FFFFFFFE\nFFFE FFFFFFFE FFFFFFFE FFFE FFFFFFFF FFFF FFFC FFFFFFFF FFFFFFFE FFFFFFFE FFFE\n177776 177776 1777777777777777777776 1111111111111110\n"
+
+## pal-16
+p& = _NEWIMAGE(64, 48, 256): _DEST p&: _SOURCE p&
+FOR r = 1 TO 3000: PSET (r MOD 64, r MOD 48), r: NEXT
+a = POINT(0, 0): b = POINT(5, 5): c = POINT(63, 47): d = POINT(20, 20)
+PSET (1, 1), 300: e = POINT(1, 1)
+LINE (0, 0)-(9, 9), 300: f = POINT(3, 3)
+PRESET (4, 3): g = POINT(4, 3)
+FOR y = 0 TO 47: FOR x = 0 TO 63: t = t + POINT(x, y): NEXT x, y
+_DEST _CONSOLE: PRINT a; b; c; d; e; f; g; t
+SYSTEM
+=> " 64  69  63  84  44  44  0  18539 \n"
+
+## pm2-16
+SCREEN 13
+WINDOW (0, 0)-(100, 100)
+a = PMAP(12.7, 0): b = PMAP(12.7, 1): c = PMAP(12.7, 2): d = PMAP(12.7, 3)
+_DEST _CONSOLE: PRINT a; b; c; d
+SYSTEM
+=> " 41  174  4.075235  93.46734 \n"
+
+## same-17
+b = 5: DIM b(3) AS INTEGER: b(1) = 7
+PRINT b; b(1): b = 6: PRINT b; b(1)
+SYSTEM
+=> " 5  7 \n 6  7 \n"
+
+## same2-17
+DIM c(3), c: c = 2: c(2) = 9: PRINT c; c(2)
+d(3) = 4: d = 1: PRINT d; d(3)
+CALL s(c(), c): PRINT c; c(2)
+SYSTEM
+SUB s (c(), x): x = x + 1: c(2) = c(2) + 1: c = 50: PRINT c; c(2): END SUB
+=> " 2  9 \n 1  4 \n 50  10 \n 3  10 \n"
+
+## nums-18
+d# = 1E19: ON ERROR GOTO h: PRINT HEX$(d#): PRINT "x"; OCT$(d#); "y"
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+=> "err 6 \nxerr 6 \n"
+
+## wa-18
+TYPE t: a AS INTEGER: s AS STRING * 3: END TYPE
+DIM x(2) AS t, y(2) AS t, m(1, 2) AS LONG, n(1, 2) AS LONG
+x(1).a = 5: x(1).s = "abc": x(2).a = -7
+FOR i = 0 TO 1: FOR j = 0 TO 2: m(i, j) = i * 10 + j: NEXT j, i
+OPEN "wa.tmp" FOR BINARY AS #1
+PUT #1, , x(): PUT #1, , m(): PRINT LOF(1); LOC(1)
+GET #1, 1, y(): GET #1, , n()
+PRINT y(1).a; y(1).s; y(2).a; n(1, 2); n(0, 1); n(1, 0)
+CLOSE: KILL "wa.tmp"
+SYSTEM
+=> " 39  39 \n 5 abc-7  12  1  10 \n"
+
+## fs-19
+a = _FULLSCREEN: PRINT a
+_FULLSCREEN _OFF
+_FULLSCREEN _SQUAREPIXELS, _SMOOTH
+_FULLSCREEN _STRETCH
+SYSTEM
+=> " 0 \n"
+
+## px-19
+PRINT _PIXELSIZE(_CONSOLE); _WIDTH(_CONSOLE) > 0
+SYSTEM
+=> " 0 -1 \n"
+
+## sh1-20
+x = 1: s: s: PRINT x
+SYSTEM
+SUB s: SHARED z, n AS LONG, k$: z = z + 1: n = n + 2: k$ = k$ + "a": PRINT z; n; k$: END SUB
+=> " 1  2 a\n 2  4 aa\n 1 \n"
+
+## a-22
+DECLARE SUB AddOne(n AS INTEGER)
+x = 5
+CALL AddOne(x)
+PRINT x
+x% = 5: AddOne x%: PRINT x%
+SYSTEM
+SUB AddOne(n AS INTEGER)
+    n = n + 1
+END SUB
+=> " 5 \n 6 \n"
+
+## prefixcmp-23
+a$ = "apple": b$ = "apples": c$ = "a ": d$ = "a": e$ = "": PRINT a$ < b$; b$ > a$; d$ = c$; e$ < c$; b$ < a$
+SYSTEM
+=> "-1 -1  0 -1  0 \n"
+
+## hexbits-23
+a% = -1: b& = -1: c%% = -1: d&& = -1
+PRINT HEX$(a%); " "; HEX$(b&); " "; HEX$(c%%); " "; HEX$(d&&); " "; OCT$(a%); " "; HEX$(255); " "; _BIN$(5)
+SYSTEM
+=> "FFFF FFFFFFFF FF FFFFFFFFFFFFFFFF 177777 FF 101\n"
+
+## optexp-23
+OPTION _EXPLICIT
+DIM a AS INTEGER: a = 4: DIM SHARED t AS STRING: t = "x"
+s
+PRINT a; t
+SYSTEM
+SUB s: t = t + "y": END SUB
+=> " 4 xy\n"
+
+## scalararray-23
+DIM a(3) AS INTEGER: a = 7: a(1) = 2: PRINT a; a(1)
+b$ = "q": DIM b(2) AS LONG: b(2) = 9: PRINT b$; b(2)
+SYSTEM
+=> " 7  2 \nq 9 \n"
+
+## onelinesub-23
+x = 4: s x: PRINT x
+SYSTEM
+SUB s (n): n = n + 1: END SUB
+=> " 5 \n"
+
+## arrayfile-23
+DIM a(4) AS INTEGER, b(4) AS INTEGER
+FOR i = 0 TO 4: a(i) = i * i: NEXT
+OPEN "arr.tmp" FOR BINARY AS #1: PUT #1, 1, a(): GET #1, 1, b(): PRINT LOF(1): CLOSE
+FOR i = 0 TO 4: PRINT b(i);: NEXT: PRINT
+KILL "arr.tmp": PRINT _FILEEXISTS("arr.tmp")
+SYSTEM
+=> " 10 \n 0  1  4  9  16 \n 0 \n"
+
+## randomfile-23
+TYPE rec: id AS LONG: nm AS STRING * 6: END TYPE
+DIM r AS rec, s AS rec
+OPEN "r.tmp" FOR RANDOM AS #1 LEN = LEN(r)
+r.id = 5: r.nm = "five": PUT #1, 2, r: r.id = 7: r.nm = "seven": PUT #1, , r
+GET #1, 2, s: PRINT s.id; s.nm; "|"; LOF(1); LOC(1)
+GET #1, , s: PRINT s.id; s.nm; "|": CLOSE: KILL "r.tmp"
+SYSTEM
+=> " 5 five  | 30  2 \n 7 seven |\n"
+
+## filemodes-23
+ON ERROR GOTO h
+OPEN "none.tmp" FOR INPUT AS #1
+OPEN "m.tmp" FOR OUTPUT AS #1: PRINT #1, "one": PRINT #1, "two, 2": CLOSE
+OPEN "m.tmp" FOR APPEND AS #1: WRITE #1, "three", 3: CLOSE
+OPEN "m.tmp" FOR INPUT AS #1: LINE INPUT #1, a$: INPUT #1, b$, n: PRINT a$; "|"; b$; n; EOF(1): INPUT #1, c$, m: PRINT c$; m; EOF(1): INPUT #1, d$: CLOSE
+OPEN "m.tmp" FOR BINARY AS #1: PRINT LOF(1); LOC(1); SEEK(1): SEEK #1, 3: z$ = INPUT$(2, #1): PRINT ASC(z$); SEEK(1): INPUT #1, d$: CLOSE
+KILL "m.tmp": KILL "m.tmp"
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+=> "err 53 \none|two 2  0 \nthree 3 -1 \nerr 62 \n 24  0  1 \n 101  5 \nerr 54 \nerr 53 \n"
+
+## tempundef-23
+PRINT UBOUND(q); LBOUND(q): q(3) = 5: PRINT q(3); q(10)
+SYSTEM
+=> " 10  0 \n 5  0 \n"
+
+## fieldfile-23
+OPEN "f.tmp" FOR RANDOM AS #1 LEN = 8
+FIELD #1, 4 AS a$, 4 AS b$
+LSET a$ = "ab": RSET b$ = "c": PUT #1, 1: LSET a$ = "zz": GET #1, 1: PRINT "["; a$; b$; "]": CLOSE: KILL "f.tmp"
+SYSTEM
+=> "[ab     c]\n"
+
+## datatypes-23
+READ a%, b$, c#: DATA 12, hello world , 1.5E3
+PRINT a%; "["; b$; "]"; c#
+READ d&&: DATA 9223372036854775807
+PRINT d&&: RESTORE: READ a%: PRINT a%
+SYSTEM
+=> " 12 [hello world] 1500 \n 9223372036854775807 \n 12 \n"
+
+## nextmany-23
+FOR i = 1 TO 2: FOR j = 1 TO 2: PRINT i; j: NEXT j, i
+SYSTEM
+=> " 1  1 \n 1  2 \n 2  1 \n 2  2 \n"
+
+## printorder-23
+PRINT "a"; f(1); "b"; f(2)
+SYSTEM
+FUNCTION f (n): PRINT "<"; n; ">";: f = n * 2: END FUNCTION
+=> "a< 1 > 2 b< 2 > 4 \n"
+
+## inkeyenv-23
+ENVIRON "QBT=hello": PRINT ENVIRON$("QBT")
+SYSTEM
+=> "hello\n"
+
+## mempoke-23
+DIM m AS _MEM, v AS LONG: m = _MEM(v): _MEMPUT m, m.OFFSET, 77 AS LONG: PRINT v; m.SIZE; m.ELEMENTSIZE: _MEMFREE m
+SYSTEM
+=> " 77  4  4 \n"
+
+## fixedzero-23
+DIM s AS STRING * 4: PRINT ASC(s, 1); LEN(s): s = "ab": PRINT "["; s; "]"
+SYSTEM
+=> " 0  4 \n[ab  ]\n"
+
+## usingbig-23
+PRINT USING "###,###,###,###,###,###,###"; 9007199254740993
+PRINT USING "##.##^^^^"; 1234.5
+PRINT USING "+#.# !"; 2.5; "hey"
+SYSTEM
+=> "      9,007,199,254,740,993\n 1.23E+03\n+2.5 h\n"
+
+## stdinport-23
+a = INP(&H3DA): PRINT a >= 0
+SYSTEM
+=> "-1 \n"
+
+## deflate-23
+a$ = STRING$(500, "x"): b$ = _DEFLATE$(a$): PRINT LEN(_INFLATE$(b$)); _INFLATE$(b$) = a$; LEN(b$) < 100
+SYSTEM
+=> " 500 -1 -1 \n"
+
+## sharednotused-23
+CALL s: CALL s
+SYSTEM
+SUB s: SHARED z, n AS LONG, k$: z = z + 1: n = n + 2: k$ = k$ + "a": PRINT z; n; k$: END SUB
+=> " 1  2 a\n 2  4 aa\n"
+
+## byrefelem-23
+DIM a(3) AS LONG: a(2) = 5: inc a(2): PRINT a(2): inc (a(2)): PRINT a(2)
+SYSTEM
+SUB inc (v AS LONG): v = v + 1: END SUB
+=> " 6 \n 6 \n"
+
+## redimpres-23
+REDIM a(2) AS LONG: a(1) = 4: a(2) = 9: REDIM _PRESERVE a(5) AS LONG: PRINT a(1); a(2); a(5); UBOUND(a): REDIM a(1 TO 3) AS LONG: PRINT a(1); LBOUND(a)
+SYSTEM
+=> " 4  9  0  5 \n 0  1 \n"
+
+## seekerr-23
+ON ERROR GOTO h
+OPEN "s.tmp" FOR BINARY AS #1: SEEK #1, 0: CLOSE #1: PRINT LOF(1): KILL "s.tmp"
+OPEN "x" FOR INPUT AS #0
+SYSTEM
+h: PRINT "err"; ERR: RESUME NEXT
+=> "err 63 \nerr 52 \nerr 52 \n"
+
+## consoleonly-23
+$CONSOLE:ONLY
+PRINT "one": _DEST 0: PRINT "hidden": COLOR 3: _DEST _CONSOLE: PRINT "two"
+SYSTEM
+=> "one\ntwo\n"

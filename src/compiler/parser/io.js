@@ -8,60 +8,69 @@ _parsePrintItem() {
     return this._numberText(value, this.exprType, '_qbItem');
   },
 
-_parsePrint() {
-    if (this._checkKw('USING')) {
-      this._advance();
-      return this._parsePrintUsing();
-    }
-
-    // Handle PRINT #1, ...
-    if (this._matchPunc('#')) {
-      const filenum = this._parseExpr();
-      this._matchPunc(',');
-      if (this._matchKw('USING')) {
-        return this._parsePrintUsingFile(filenum);
-      }
-      const items = [];
-
-      // Collect all args into a string
-      while (!this._isStmtEnd()) {
-        items.push(this._parsePrintItem());
-        if (!this._isStmtEnd() && !this._matchPunc(',')) {
-          if (this._matchPunc(';')) {
-            // Suppress newline? handled by emit?
-            // For simplicity in simple VFS, we treat ; as just concat
-          } else {
-            // break;
-          }
-        }
-      }
-      // Append newline by default unless silenced?
-      // Simplified: always append newline for now
-      this._emit(`await _printFile(${filenum}, _printItems(${items.join(', ')}) + _FILE_NEWLINE);`);
-      return;
-    }
-
+/**
+ * The values of PRINT up to the end of the statement, as one text, and whether
+ * a new line follows. `PRINT "a"; USING "##"; 5` may change to USING midway.
+ */
+_parsePrintList() {
     const parts = [];
-    let addNewline = true;
+    let hasNewline = true;
 
     while (!this._isStmtEnd()) {
       if (this._matchPunc(';')) {
-        if (this._isStmtEnd()) {
-          addNewline = false;
-        }
+        hasNewline = false;
       } else if (this._matchPunc(',')) {
         parts.push('"\\x01Z\\x01"');
+        hasNewline = false;
+      } else if (this._matchKw('USING')) {
+        const values = [this._parseExpr()];
+        this._matchPunc(';');
+        hasNewline = true;
+        while (!this._isStmtEnd()) {
+          if (this._matchPunc(';') || this._matchPunc(',')) hasNewline = false;
+          else {
+            values.push(this._parseUsingItem());
+            hasNewline = true;
+          }
+        }
+        parts.push(`_PRINTUSING(${values.join(', ')})`);
       } else {
         parts.push(this._parsePrintItem());
+        hasNewline = true;
       }
     }
 
-    let content = parts.length > 0 ? parts[0] : '""';
-    if (parts.length > 1) content = `_printItems(${parts.join(', ')})`;
+    const text = parts.length > 1 ? `_printItems(${parts.join(', ')})` : parts[0] || '""';
+    return { parts, text, hasNewline };
+  },
+
+_parsePrint() {
+    if (this._matchPunc('#')) {
+      const filenum = this._parseExpr();
+      this._matchPunc(',');
+      const { text, hasNewline } = this._parsePrintList();
+      this._emit(`await _printFile(${filenum}, ${text}${hasNewline ? ' + _FILE_NEWLINE' : ''});`);
+      return;
+    }
+
     // Use abstract _print function for runtime abstraction
-    this._emit(
-      `_print(${addNewline ? content : 'String(' + content + ')'}, ${addNewline});`,
-    );
+    const { parts, text, hasNewline } = this._parsePrintList();
+    // What an item prints, or asks about the cursor, comes after the items before it.
+    // An error that the program handles leaves them on the screen as well.
+    const isSeparate = this.hasErrorTrap
+      ? /(?<![\w$])(?!_qb(?:Item|Str|Bare)\b)[\w$]+\)*\(/
+      : /\bawait (?!_)|_runtime\.(?:POS|CSRLIN)\b/;
+    if (parts.length > 1 && parts.some((part) => isSeparate.test(part))) {
+      parts.forEach((part) => this._emit(`_print(String(${part}), false);`));
+      if (hasNewline) this._emit('_print("", true);');
+      return;
+    }
+    this._emit(`_print(${hasNewline ? text : 'String(' + text + ')'}, ${hasNewline});`);
+  },
+
+_parseLprint() {
+    const { text, hasNewline } = this._parsePrintList();
+    this._emit(`_xLprint(${text}, ${hasNewline});`);
   },
 
 _parseInput() {
@@ -78,22 +87,18 @@ _parseInput() {
         this._emit(
           `${target.targetExpr} = ${this._wrapAssignmentValue(
             target.name,
-            `await _inputFileToken(${filenum}${target.isStringLike ? '' : ', true'})`,
+            `await _inputFileToken(${filenum}${target.isStringLike ? '' : `, ${this._inputType(target)}`})`,
             target.wrapOptions,
           )};`,
         );
 
-        if (!target.isStringLike && target.metadata?.kind !== 'type') {
-          this._emit(
-            `if (isNaN(Number(${target.targetExpr}))) ${target.targetExpr} = 0; else ${target.targetExpr} = Number(${target.targetExpr});`,
-          );
-        }
       } while (this._matchPunc(','));
       return;
     }
 
     // `INPUT "Name"; n$` adds a question mark, `INPUT "Name", n$` does not.
-    this._matchPunc(';');
+    // `INPUT ;` leaves the cursor behind the answer.
+    const staysOnLine = this._matchPunc(';') ? ', true' : '';
     let prompt = '? ';
     if (this._check(TokenType.STRING)) {
       prompt = this._consume(TokenType.STRING).value;
@@ -107,25 +112,19 @@ _parseInput() {
 
     const text = JSON.stringify(prompt);
     let items = null;
-    const isNumber = targets.map((target) => !target.isStringLike);
-    if (targets.length > 1 || isNumber[0]) {
+    const isNumber = targets.map((target) => (target.isStringLike ? 'false' : this._inputType(target)));
+    if (targets.length > 1 || isNumber[0] !== 'false') {
       // `INPUT a, b` reads `1, 2` from one line; a wrong answer is asked again.
       this._astTempId = (this._astTempId || 0) + 1;
       items = `_items_${this._astTempId}`;
-      this._emit(`var ${items} = await _inputItems(${text}, [${isNumber.join(', ')}]);`);
+      this._emit(`var ${items} = await _inputItems(${text}, [${isNumber.join(', ')}]${staysOnLine});`);
     }
 
     targets.forEach((target, index) => {
-      const value = items ? `${items}[${index}]` : `await _input(${text})`;
+      const value = items ? `${items}[${index}]` : `(await _input(${text}${staysOnLine}) ?? '')`;
       this._emit(
         `${target.targetExpr} = ${this._wrapAssignmentValue(target.name, value, target.wrapOptions)};`,
       );
-
-      if (!target.isStringLike && target.metadata?.kind !== 'type') {
-        this._emit(
-          `if (isNaN(Number(${target.targetExpr}))) ${target.targetExpr} = 0; else ${target.targetExpr} = Number(${target.targetExpr});`,
-        );
-      }
     });
   },
 
@@ -141,23 +140,21 @@ _parseData() {
     } while (this._matchPunc(','));
   },
 
+/** The short name of a number's type, for the helpers that read it as text. */
+_inputType(target) {
+    const metadata = this._getTargetMetadata(target.name, target.wrapOptions) || this._defaultMetadataForName(target.name);
+    return JSON.stringify(this._typeOfMetadata(metadata)?.name || 'f32');
+  },
+
 _parseRead() {
     do {
       const target = this._parseAssignableTarget({
         contextLabel: 'READ',
       });
+      const value = target.isStringLike ? '_xReadText()' : `_xReadNumber(${this._inputType(target)})`;
       this._emit(
-        `${target.targetExpr} = ${this._wrapAssignmentValue(
-          target.name,
-          '_read()',
-          target.wrapOptions,
-        )};`,
+        `${target.targetExpr} = ${this._wrapAssignmentValue(target.name, value, target.wrapOptions)};`,
       );
-      if (!target.isStringLike && target.metadata?.kind !== 'type') {
-        this._emit(
-          `if (!isNaN(${target.targetExpr})) ${target.targetExpr} = Number(${target.targetExpr});`,
-        );
-      }
     } while (this._matchPunc(','));
   },
 
@@ -200,6 +197,7 @@ _parseLineInput() {
     }
 
     let prompt = '';
+    const staysOnLine = this._matchPunc(';') ? ', true' : '';
 
     if (this._check(TokenType.STRING)) {
       prompt = this._consume(TokenType.STRING).value;
@@ -215,7 +213,7 @@ _parseLineInput() {
     this._emit(
       `${target.targetExpr} = ${this._wrapAssignmentValue(
         target.name,
-        `await _input("${escaped}")`,
+        `await _input("${escaped}"${staysOnLine})`,
         target.wrapOptions,
       )};`,
     );
@@ -258,6 +256,7 @@ _parseLine() {
     let color = 'undefined';
     let box = 'false';
     let fill = 'false';
+    let style = '';
 
     if (this._matchPunc(',')) {
       color = this._parseOptionalExpr();
@@ -270,18 +269,18 @@ _parseLine() {
           box = 'true';
           fill = 'true';
         }
-        // The line style is accepted but not drawn.
-        if (this._matchPunc(',')) this._parseExpr();
+        if (this._matchPunc(',')) style = this._parseExpr();
       }
     }
 
     this._emit(
-      `await _line(${x1}, ${y1}, ${x2}, ${y2}, ${color}, ${box}, ${fill}, ${step1}, ${step2});`,
+      `await _line(${x1}, ${y1}, ${x2}, ${y2}, ${color}, ${box}, ${fill}, ${step1}, ${step2}${style && `, ${style}`});`,
     );
   },
 
 _parsePrintString() {
-    // _PRINTSTRING (x, y), text
+    // _PRINTSTRING [STEP] (x, y), text [, image]
+    const isStep = this._matchKw('STEP');
     this._matchPunc('(');
     const x = this._parseExpr();
     this._matchPunc(',');
@@ -290,15 +289,18 @@ _parsePrintString() {
 
     this._matchPunc(',');
     const text = this._parseExpr();
+    const image = this._matchPunc(',') ? this._parseExpr() : 'undefined';
+    const more = isStep || image !== 'undefined' ? `, ${image}, ${isStep}` : '';
 
-    this._emit(`_runtime.printstring?.(${x}, ${y}, ${text});`);
+    this._emit(`_runtime.printstring?.(${x}, ${y}, ${text}${more});`);
   },
 
 _parseOpen() {
     // OPEN filename FOR mode AS #filenum
     const filename = this._parseExpr();
+    if (this._matchPunc(',')) return this._parseOldOpen(filename);
 
-    let mode = 'INPUT';
+    let mode = 'RANDOM';
     if (this._matchKw('FOR')) {
       if (this._matchKw('INPUT')) mode = 'INPUT';
       else if (this._matchKw('OUTPUT')) mode = 'OUTPUT';
@@ -358,6 +360,16 @@ _parseOpen() {
     );
   },
 
+/** `OPEN "O", #1, "name", length` */
+_parseOldOpen(mode) {
+    this._matchPunc('#');
+    const fileNum = this._parseExpr();
+    this._matchPunc(',');
+    const filename = this._parseExpr();
+    const recordLength = this._matchPunc(',') ? this._parseExpr() : 'undefined';
+    this._emit(`await _open(${filename}, _xOpenMode(${mode}), ${fileNum}, ${recordLength}, {});`);
+  },
+
 _parseClose() {
     if (this._isStmtEnd()) {
       this._emit('await _closeAll();');
@@ -389,30 +401,43 @@ _parseField() {
       do {
         const length = this._parseExpr();
         this._matchKw('AS');
-        const id = this._consume(TokenType.IDENTIFIER);
-        if (!id) {
+        const id = this._peek();
+        if (id?.type !== TokenType.IDENTIFIER) {
           this._raiseSyntaxError('Expected string variable after FIELD length');
         }
+        const next = this.tokens[this.pos + 1]?.value;
+        if (next === '(' || next === '.') {
+          fields.push(this._parseFieldElement(length));
+          continue;
+        }
 
+        this._advance();
         const name = id.value;
         const storageName = this._resolveStorageName(name);
+        this._requireDeclared(name);
         this._addVar(name);
-        this._setVarMetadata(name, {
-          kind: 'fixedString',
-          length,
-        });
-
         if (!this._isCurrentFunctionName(name)) {
-          this._emit(`if (typeof ${storageName} === "undefined") var ${storageName} = _fixedString("", ${length});`);
+          this._emit(`if (typeof ${storageName} === "undefined") var ${storageName} = "";`);
         }
-        this._emit(`${storageName} = _fixedString(${storageName}, ${length});`);
         fields.push(
-          `{ name: ${JSON.stringify(name)}, length: ${length}, get: () => ${storageName}, set: (value) => { ${storageName} = _fixedString(value, ${length}); } }`,
+          `{ name: ${JSON.stringify(name)}, length: ${length}, get: () => ${storageName}, set: (value) => { ${storageName} = value; } }`,
         );
       } while (this._matchPunc(','));
     }
 
     this._emit(`_field(${fileNum}, [${fields.join(', ')}]);`);
+  },
+
+/** `FIELD #1, 8 AS a$(i)`: the element that the index names now. */
+_parseFieldElement(length) {
+    const { name, indices } = this._parseAssignableTarget({ contextLabel: 'FIELD' });
+    this._astTempId = (this._astTempId || 0) + 1;
+    const id = `_field_${this._astTempId}`;
+    const names = indices.map((_index, place) => `${id}_${place}`);
+    const storageName = this._resolveStorageName(name);
+    const element = `${id}[${names.join('][')}]`;
+    // REDIM makes other elements: the link to the old ones is gone.
+    return `((${[id, ...names].join(', ')}) => ({ name: ${JSON.stringify(name)}, length: ${length}, get: () => ${element}, set: (value) => { if (${storageName} === ${id} && ${element} !== undefined) ${element} = value; } }))(${[storageName, ...indices].join(', ')})`;
   },
 
 _parseGetFile() {
@@ -427,6 +452,13 @@ _parseGetFile() {
       }
 
       if (this._matchPunc(',')) {
+        if (this._isWholeArray()) {
+          const block = this._parseWholeArray();
+          this._emit(
+            `await (async (block) => _memwrite(block, 0, await _getFileValue(${fileNum}, ${position}, block.SIZE)))(${block});`,
+          );
+          return;
+        }
         target = this._parseFileVariableTarget();
       }
     }
@@ -481,7 +513,10 @@ _parsePutFile() {
 
       if (this._matchPunc(',')) {
         const savedPos = this.pos;
-        if (this._check(TokenType.IDENTIFIER)) {
+        if (this._isWholeArray()) {
+          value = `((block) => _memread(block, 0, block.SIZE))(${this._parseWholeArray()})`;
+          metadataLiteral = '{ kind: "bytes" }';
+        } else if (this._check(TokenType.IDENTIFIER)) {
           try {
             const reference = this._parseValueReference({
               contextLabel: 'PUT #',
@@ -506,6 +541,17 @@ _parsePutFile() {
     this._emit(`await _putFileValue(${fileNum}, ${position}, ${value}, ${metadataLiteral});`);
   },
 
+  /** `list()`, with every element of the array. */
+  _isWholeArray() {
+    const [name, open, close] = this.tokens.slice(this.pos, this.pos + 3);
+    return name?.type === TokenType.IDENTIFIER && open?.value === '(' && close?.value === ')' &&
+      this._getVarMetadata(name.value)?.kind === 'array';
+  },
+
+  _parseWholeArray() {
+    return this._parseArrayMemory(this._getVarMetadata(this._peek().value));
+  },
+
 _parseFileVariableTarget() {
     return this._parseAssignableTarget({
       contextLabel: 'GET #',
@@ -515,44 +561,6 @@ _parseFileVariableTarget() {
 _parseUsingItem() {
     const value = this._parseExpr();
     return this._usingValue(value, this.exprType);
-  },
-
-_parsePrintUsing() {
-    // PRINT USING format$; expr [; expr ...] [;]
-    const format = this._parseExpr();
-    let addNewline = true;
-    if (this._matchPunc(';')) {
-      if (this._isStmtEnd()) addNewline = false;
-    }
-    const parts = [];
-    while (!this._isStmtEnd()) {
-      if (this._matchPunc(';')) {
-        if (this._isStmtEnd()) addNewline = false;
-      } else if (!this._matchPunc(',')) {
-        parts.push(this._parseUsingItem());
-      }
-    }
-    const argsStr = parts.length > 0 ? `, ${parts.join(', ')}` : '';
-    this._emit(`_print(_PRINTUSING(${format}${argsStr}), ${addNewline});`);
-  },
-
-  _parsePrintUsingFile(prefetchedFileNum = null) {
-    // PRINT #filenum, USING format$; expressions
-    const filenum = prefetchedFileNum ?? this._parseExpr();
-    if (prefetchedFileNum === null) {
-      this._matchPunc(',');
-      this._matchKw('USING');
-    }
-    const format = this._parseExpr();
-    this._matchPunc(';');
-    const parts = [];
-    while (!this._isStmtEnd()) {
-      if (!this._matchPunc(';') && !this._matchPunc(',')) {
-        parts.push(this._parseUsingItem());
-      }
-    }
-    const argsStr = parts.length > 0 ? `, ${parts.join(', ')}` : '';
-    this._emit(`await _printFile(${filenum}, _PRINTUSING(${format}${argsStr}) + _FILE_NEWLINE);`);
   },
 
 _parseInputDollar() {

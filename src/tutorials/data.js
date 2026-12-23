@@ -608,7 +608,7 @@ module.exports = [
     title: '15.3: Seeking in Files (SEEK)',
     objective: 'Jump to a specific byte/record using SEEK.',
     description: 'SEEK #fn, position moves the file pointer.',
-    template: 'CLS\nOPEN "data.txt" FOR OUTPUT AS #1\nPRINT #1, "ABCDE"\nCLOSE #1\n\nOPEN "data.txt" FOR BINARY AS #1\nSEEK #1, 3\nINPUT #1, chars$\nCLOSE #1\nPRINT chars$\n',
+    template: 'CLS\nOPEN "data.txt" FOR OUTPUT AS #1\nPRINT #1, "ABCDE"\nCLOSE #1\n\nOPEN "data.txt" FOR BINARY AS #1\nSEEK #1, 3\nchars$ = INPUT$(3, #1)\nCLOSE #1\nPRINT chars$\n',
     matchRegex: /CDE/,
     hint: 'SEEK #1, 3 skips A and B.',
   },
@@ -1080,7 +1080,7 @@ module.exports = [
     objective: 'Pass a number BYREF so the caller prints 6 after the SUB runs.',
     description: 'BYREF passes the original variable, so changes inside the SUB affect the caller.',
     template:
-      'CLS\nDECLARE SUB AddOne(BYREF n AS INTEGER)\nx = 5\nCALL AddOne(x)\nPRINT x\nEND\nSUB AddOne(BYREF n AS INTEGER)\n    n = n + 1\nEND SUB\n',
+      'CLS\nDECLARE SUB AddOne(BYREF n AS INTEGER)\nDIM x AS INTEGER\nx = 5\nCALL AddOne(x)\nPRINT x\nEND\nSUB AddOne(BYREF n AS INTEGER)\n    n = n + 1\nEND SUB\n',
     matchRegex: /6/,
     hint: 'If BYREF is working, x changes in the calling code too.',
   },

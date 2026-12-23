@@ -25,8 +25,12 @@ const LONG_SUFFIX_TYPES = {
   '~%%': 'UNSIGNED BYTE',
   '&&': '_INTEGER64',
   '~&&': 'UNSIGNED INTEGER64',
-  '##': 'DOUBLE',
+  '##': '_FLOAT',
+  '%&': '_OFFSET',
+  '~%&': '_OFFSET',
 };
+const LONG_SUFFIX_RE = /(?:~?(?:&&|%%|%&)|~[%&]|##)$/;
+const UNSIGNED_TYPES = ['INTEGER', 'LONG', '_BYTE', '_INTEGER64', '_OFFSET', '_BIT'];
 
 module.exports = {
 _parseDim(options = {}) {
@@ -34,18 +38,20 @@ _parseDim(options = {}) {
     if (!options.forceShared && this._matchKw('SHARED')) {
       isShared = true;
     }
+    // `DIM AS INTEGER a, b`
+    const commonType = this._matchKw('AS') ? this._parseTypeSpec('') : null;
     do {
 
       const id = this._consume(TokenType.IDENTIFIER);
       if (!id) break;
 
       const name = id.value;
-      const storageName = this._resolveStorageName(name);
       this._addVar(name);
+      const storageName = this._resolveStorageName(name);
       if (isShared) this.sharedVars.add(name);
 
       const dimensions = this._parseOptionalDimensions();
-      const typeSpec = this._parseDeclaredTypeSpec(name);
+      const typeSpec = commonType || this._parseDeclaredTypeSpec(name);
       const metadata = this._getTypeMetadata(typeSpec, dimensions.length > 0);
 
       if (metadata) {
@@ -60,11 +66,10 @@ _parseDim(options = {}) {
         dimensions.length > 0,
       );
 
-      if (dimensions.length > 0) {
-        this._emit(`var ${storageName} = ${this._makeArrayExpression(typeSpec, dimensions)};`);
-      } else {
-        this._emit(`var ${storageName} = ${initializer};`);
-      }
+      this._noteModuleVariable(storageName, dimensions.length > 0 ? null : initializer);
+      const value = dimensions.length > 0 ? this._makeArrayExpression(typeSpec, dimensions) : initializer;
+      if (this._isStaticStorage(storageName)) this._emit(`if (${storageName} === undefined) ${storageName} = ${value};`);
+      else this._emit(`var ${storageName} = ${value};`);
     } while (this._matchPunc(','));
   },
 
@@ -85,12 +90,13 @@ _parseConst() {
   },
 
 _parseRedim() {
-    const preserve = this._matchKw('PRESERVE') || this._matchWord('_PRESERVE');
+    const preserve = this._matchWord('PRESERVE') || this._matchWord('_PRESERVE');
     let isShared = false;
     if (this._matchKw('SHARED')) {
       isShared = true;
     }
 
+    const commonType = this._matchKw('AS') ? this._parseTypeSpec('') : null;
     do {
 
       const id = this._consume(TokenType.IDENTIFIER);
@@ -98,9 +104,9 @@ _parseRedim() {
 
       const name = id.value;
       const storageName = this._resolveStorageName(name);
-      const isRedeclaring = this.currentVars.has(name);
+      const isRedeclaring = this.currentVars.has(name) || (this.scopes.length > 1 && this.sharedVars.has(name));
       const dimensions = this._parseOptionalDimensions();
-      const typeSpec = this._parseDeclaredTypeSpec(name);
+      const typeSpec = commonType || this._parseDeclaredTypeSpec(name);
       const metadata = this._getTypeMetadata(typeSpec, dimensions.length > 0);
 
       if (isShared) this.sharedVars.add(name);
@@ -113,12 +119,12 @@ _parseRedim() {
       }
 
       if (dimensions.length > 0) {
-        if (preserve && this._hasVar(name)) {
-          this._emit(
-            `${storageName} = ${this._makePreservedArrayExpression(storageName, typeSpec, dimensions)};`,
-          );
-        } else if (isRedeclaring) {
-          this._emit(`${storageName} = ${this._makeArrayExpression(typeSpec, dimensions)};`);
+        const isPreserved = preserve && this._hasVar(name);
+        if (isPreserved || isRedeclaring) {
+          const next = isPreserved
+            ? this._makePreservedArrayExpression(storageName, typeSpec, dimensions)
+            : this._makeArrayExpression(typeSpec, dimensions);
+          this._emit(`${storageName} = ${this.hasArrayParams ? `_redimInPlace(${storageName}, ${next})` : next};`);
         } else {
           this._addVar(name);
           this._emit(`var ${storageName} = ${this._makeArrayExpression(typeSpec, dimensions)};`);
@@ -144,6 +150,7 @@ _parseType() {
     const typeName = id.value;
     const fields = [];
 
+    this._matchPunc(':');
     this._skipNewlines();
 
     while (!this._checkKw('END') && !this._isEnd()) {
@@ -154,23 +161,18 @@ _parseType() {
         continue;
       }
 
-      const fieldToken = this._advance();
-      const fieldName = fieldToken?.value;
-      if (!fieldName) continue;
+      // `AS INTEGER x, y` or `x AS INTEGER`; a field may be an array.
+      const commonType = this._matchKw('AS') ? this._parseTypeSpec('') : null;
+      do {
+        const fieldName = this._consumeNameToken()?.value;
+        if (!fieldName) break;
+        const dimensions = this._parseOptionalDimensions();
+        const spec = commonType || this._parseDeclaredTypeSpec(fieldName);
+        fields.push({ name: fieldName, spec: dimensions.length > 0 ? { kind: 'array', element: spec, dimensions } : spec });
+      } while (commonType && this._matchPunc(','));
 
-      if (this._matchPunc('(')) {
-        while (!this._isEnd() && !this._matchPunc(')')) {
-          this._advance();
-        }
-      }
-
-      const typeSpec = this._parseDeclaredTypeSpec(fieldName);
-      fields.push({
-        name: fieldName,
-        spec: typeSpec,
-      });
-
-      this._skipToEndOfLine();
+      while (!this._isLineEnd() && !this._checkPunc(':')) this._advance();
+      this._matchPunc(':');
       this._skipNewlines();
     }
 
@@ -208,8 +210,15 @@ _parseErase() {
   },
 
   _parseOption() {
+    const word = String(this._peek()?.value || '').toUpperCase();
+    if (word === '_EXPLICIT' || word === '_EXPLICITARRAY' || word === 'EXPLICIT' || word === 'EXPLICITARRAY') {
+      this._advance();
+      this.isExplicitArray = true;
+      if (!word.endsWith('ARRAY')) this.isExplicit = true;
+      return;
+    }
     if (!this._matchKw('BASE')) {
-      this._recordError('Only OPTION BASE is currently supported.');
+      this._recordError('Expected BASE, _EXPLICIT or _EXPLICITARRAY after OPTION.');
       return this._skipToEndOfLine();
     }
 
@@ -375,8 +384,10 @@ _parseTypeSpec(name) {
     // `_UNSIGNED LONG`
     if (upperType === '_UNSIGNED' && this._check(TokenType.KEYWORD)) {
       const unsignedType = this._peek().value;
-      if (['INTEGER', 'LONG', '_BYTE', '_INTEGER64'].includes(unsignedType)) {
+      if (UNSIGNED_TYPES.includes(unsignedType)) {
         this._advance();
+        if (unsignedType === '_BIT') return this._bitTypeSpec(this._parseBitCount(), true);
+        if (unsignedType === '_OFFSET') return { kind: 'scalar', typeName: '_OFFSET' };
         return { kind: 'scalar', typeName: `UNSIGNED ${unsignedType.replace(/^_/, '')}` };
       }
     }
@@ -396,6 +407,8 @@ _parseTypeSpec(name) {
       };
     }
 
+    if (upperType === '_BIT') return this._bitTypeSpec(this._parseBitCount(), false);
+
     if (NUMERIC_TYPES.has(upperType)) {
       return {
         kind: 'scalar',
@@ -409,6 +422,15 @@ _parseTypeSpec(name) {
     };
   },
 
+  /** `* 4` of `_BIT * 4`, which is 1 when it is left out. */
+  _parseBitCount() {
+    return this._matchOp('*') ? Number(this._parseExpr()) || 1 : 1;
+  },
+
+  _bitTypeSpec(bits, isUnsigned) {
+    return { kind: 'scalar', typeName: `${isUnsigned ? 'UNSIGNED ' : ''}BIT ${Math.min(64, bits)}` };
+  },
+
 _defaultTypeSpec(name) {
     const variableName = String(name || '').trim();
     if (variableName.endsWith('$')) {
@@ -417,7 +439,9 @@ _defaultTypeSpec(name) {
         typeName: 'STRING',
       };
     }
-    const longSuffix = /(?:~?(?:&&|%%)|~[%&]|##)$/.exec(variableName);
+    const bits = /(~?)`(\d*)$/.exec(variableName);
+    if (bits) return this._bitTypeSpec(Number(bits[2]) || 1, Boolean(bits[1]));
+    const longSuffix = LONG_SUFFIX_RE.exec(variableName);
     if (longSuffix) {
       return { kind: 'scalar', typeName: LONG_SUFFIX_TYPES[longSuffix[0]] };
     }
@@ -476,8 +500,8 @@ _getTypeInitializer(typeSpec, forArray = false) {
     switch (typeSpec.kind) {
       case 'fixedString':
         return forArray
-          ? `() => _fixedString("", ${typeSpec.length})`
-          : `_fixedString("", ${typeSpec.length})`;
+          ? `() => "\\0".repeat(${typeSpec.length})`
+          : `"\\0".repeat(${typeSpec.length})`;
       case 'string':
         return '""';
       case 'type':
@@ -490,6 +514,9 @@ _getTypeInitializer(typeSpec, forArray = false) {
   },
 
   _getTypeMetadata(typeSpec, isArray = false) {
+    if (typeSpec.kind === 'array') {
+      return { kind: 'array', element: this._getTypeMetadata(typeSpec.element), dimensions: typeSpec.dimensions };
+    }
     let metadata = null;
 
     if (typeSpec.kind === 'fixedString') {
@@ -526,6 +553,10 @@ _getTypeInitializer(typeSpec, forArray = false) {
   },
 
 _typeSpecToRuntimeLiteral(typeSpec) {
+    if (typeSpec.kind === 'array') {
+      const bounds = this._arrayDescriptorArgs(typeSpec.dimensions).join(', ');
+      return `{ kind: "array", element: ${this._typeSpecToRuntimeLiteral(typeSpec.element)}, bounds: [${bounds}] }`;
+    }
     if (typeSpec.kind === 'fixedString') {
       return `{ kind: "fixedString", length: ${typeSpec.length} }`;
     }

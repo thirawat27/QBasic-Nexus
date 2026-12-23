@@ -2,6 +2,7 @@
 'use strict';
 
 const { TokenType } = require('../constants');
+const { CLEAR_MARK, selectRuntimeHelpers } = require('./runtime-extra');
 
 function appendNodes(target, nodes) {
   if (!nodes) return;
@@ -45,7 +46,7 @@ function findLoopTarget(context, targetKind, field) {
 
   for (let index = loops.length - 1; index >= 0; index--) {
     const loop = loops[index];
-    if (!targetKind || loop.kind === targetKind) {
+    if (targetKind ? loop.kind === targetKind : loop.continueState) {
       return loop[field];
     }
   }
@@ -91,13 +92,13 @@ const AST_STATEMENT_DISPATCH = Object.freeze({
   GOSUB: (parser) => parser._parseAstGosub(),
   ERROR: (parser) => parser._parseAstError(),
   RESUME: (parser) => parser._parseAstResume(),
-  RETURN: (parser) => ({ kind: 'Return', ...parser._astLoc() }),
+  RETURN: (parser) => parser._parseAstReturn(),
   SUB: (parser) => parser._parseAstProcedure('SUB'),
   FUNCTION: (parser) => parser._parseAstProcedure('FUNCTION'),
   STOP: (parser) => ({ kind: 'Terminate', reason: 'STOP', ...parser._astLoc() }),
   SYSTEM: (parser) => ({ kind: 'Terminate', reason: 'SYSTEM', ...parser._astLoc() }),
   END: (parser, context) => parser._parseAstEnd(context),
-  CLS: (parser) => parser._parseAstEmitLines(['_cls();']),
+  CLS: (parser) => parser._parseAstEmitStatement('_parseCls'),
   LOCATE: (parser) => parser._parseAstEmitStatement('_parseLocate'),
   COLOR: (parser) => parser._parseAstEmitStatement('_parseColor'),
   SCREEN: (parser) => parser._parseAstEmitStatement('_parseScreen'),
@@ -117,7 +118,6 @@ const AST_STATEMENT_DISPATCH = Object.freeze({
   SLEEP: (parser) => parser._parseAstEmitStatement('_parseSleep'),
   _DELAY: (parser) => parser._parseAstEmitStatement('_parseDelay'),
   _LIMIT: (parser) => parser._parseAstEmitStatement('_parseLimit'),
-  _FULLSCREEN: (parser) => parser._parseAstEmitStatement('_parseFullscreen'),
   _TITLE: (parser) => parser._parseAstEmitStatement('_parseTitle'),
   _SCREENMOVE: (parser) => parser._parseAstEmitStatement('_parseScreenMove'),
   _SCREENICON: (parser) => parser._parseAstEmitStatement('_parseScreenIcon'),
@@ -128,6 +128,7 @@ const AST_STATEMENT_DISPATCH = Object.freeze({
   _SOURCE: (parser) => parser._parseAstEmitStatement('_parseSource'),
   _FONT: (parser) => parser._parseAstEmitStatement('_parseFont'),
   _PUTIMAGE: (parser) => parser._parseAstEmitStatement('_parsePutImage'),
+  _MAPTRIANGLE: (parser) => parser._parseAstEmitStatement('_parseMapTriangle'),
   _PRINTSTRING: (parser) => parser._parseAstEmitStatement('_parsePrintString'),
   _FREEIMAGE: (parser) => parser._parseAstEmitStatement('_parseFreeImage'),
   _MEMGET: (parser) => parser._parseAstEmitStatement('_parseMemGet'),
@@ -137,23 +138,20 @@ const AST_STATEMENT_DISPATCH = Object.freeze({
   _MEMFILL: (parser) => parser._parseAstEmitStatement('_parseMemFill'),
   _SETALPHA: (parser) => parser._parseAstEmitStatement('_parseSetAlpha'),
   _CLEARCOLOR: (parser) => parser._parseAstEmitStatement('_parseClearColor'),
-  _AUTODISPLAY: (parser) =>
-    parser._parseAstEmitLines(['// _AUTODISPLAY - default in web']),
-  _MOUSEHIDE: (parser) => parser._parseAstEmitLines(['_runtime.mousehide?.();']),
   _MOUSESHOW: (parser) => parser._parseAstEmitStatement('_parseMouseShow'),
   _MOUSEMOVE: (parser) => parser._parseAstEmitStatement('_parseMouseMove'),
-  _KEYCLEAR: (parser) => parser._parseAstEmitLines(['_runtime.keyclear?.();']),
+  _KEYCLEAR: (parser) => parser._parseAstEmitStatement('_parseKeyClear'),
   _DISPLAY: (parser) => parser._parseAstEmitLines(['_runtime.display?.();']),
   PRINT: (parser) => parser._parseAstEmitStatement('_parsePrint'),
   INPUT: (parser) => parser._parseAstEmitStatement('_parseInput'),
   OPTION: (parser) => parser._parseAstEmitStatement('_parseOption'),
   GET(parser) {
-    return parser._peek()?.type === TokenType.PUNCTUATION && parser._peek()?.value === '#'
+    return parser._isFileTransfer()
       ? parser._parseAstEmitStatement('_parseGetFile')
       : parser._parseAstEmitStatement('_parseGet');
   },
   PUT(parser) {
-    return parser._peek()?.type === TokenType.PUNCTUATION && parser._peek()?.value === '#'
+    return parser._isFileTransfer()
       ? parser._parseAstEmitStatement('_parsePutFile')
       : parser._parseAstEmitStatement('_parsePut');
   },
@@ -187,7 +185,12 @@ const AST_STATEMENT_DISPATCH = Object.freeze({
   LSET: (parser) => parser._parseAstEmitStatement('_parseLsetStatement'),
   RSET: (parser) => parser._parseAstEmitStatement('_parseRsetStatement'),
   'MID$': (parser) => parser._parseAstEmitStatement('_parseMidAssignment'),
-  RUN: (parser) => parser._parseAstEmitStatement('_parseRun', { unconditional: true }),
+  RUN(parser) {
+    const label = parser._peek();
+    const statement = parser._parseAstEmitStatement('_parseRun', { unconditional: true });
+    if (statement.code[0]?.includes('restart: true, label')) statement.runLabel = String(label.value);
+    return statement;
+  },
   CHAIN: (parser) => parser._parseAstEmitStatement('_parseChain', { unconditional: true }),
   SHELL: (parser) => parser._parseAstEmitStatement('_parseShell'),
   _SHELL: (parser) => parser._parseAstEmitStatement('_parseShell'),
@@ -198,6 +201,10 @@ const AST_STATEMENT_DISPATCH = Object.freeze({
     return parser._parseAstDefFn();
   },
 });
+
+const indentOf = (line) => /^\s*/.exec(line)[0];
+const LOOP_KINDS = new Set(['FOR', 'WHILE', 'DO']);
+const EVENT_SOURCES = new Set(['TIMER', 'KEY', 'STRIG', 'PEN', 'COM', 'PLAY', 'UEVENT']);
 
 // First line of every loop: a program that waits for a key must let the key in.
 const LOOP_YIELD = 'if (_qbShouldYield()) await _qbYield();';
@@ -294,6 +301,17 @@ class TrampolineBuilder {
           id: this._newStateId('return'),
           kind: 'return',
           line: statement.line,
+          targetLabel: statement.label,
+        });
+
+      case 'OnEvent':
+        return this._pushState({
+          id: this._newStateId('on_event'),
+          kind: 'onEvent',
+          line: statement.line,
+          statement,
+          nextState,
+          errorResumeState: nextState,
         });
 
       case 'RaiseError':
@@ -336,19 +354,43 @@ class TrampolineBuilder {
       }
 
       case 'Select': {
+        const { hitVar } = statement;
+        const raw = (code, next) =>
+          this._pushState({
+            id: this._newStateId('select'),
+            kind: 'raw',
+            code: [code],
+            line: statement.line,
+            nextState: next,
+            errorResumeState: next,
+          });
+        const selectContext = cloneLoopContext(context, { kind: 'SELECT', breakState: nextState });
         let currentState = this._compileSequence(
           statement.elseBody,
           nextState,
-          context,
+          cloneLoopContext(selectContext, { kind: 'CASE', breakState: nextState }),
         );
+        if (hitVar) {
+          currentState = this._pushState({
+            id: this._newStateId('select'),
+            kind: 'branch',
+            line: statement.line,
+            condition: hitVar,
+            trueState: nextState,
+            falseState: currentState || nextState,
+            errorResumeState: nextState,
+          });
+        }
 
         for (let index = statement.cases.length - 1; index >= 0; index--) {
           const caseClause = statement.cases[index];
-          const trueState = this._compileSequence(
+          const afterCase = hitVar ? currentState : nextState;
+          const bodyState = this._compileSequence(
             caseClause.body,
-            nextState,
-            context,
+            afterCase,
+            cloneLoopContext(selectContext, { kind: 'CASE', breakState: afterCase }),
           );
+          const trueState = hitVar ? raw(`${hitVar} = -1;`, bodyState) : bodyState;
 
           currentState = this._pushState({
             id: this._newStateId('select'),
@@ -361,7 +403,7 @@ class TrampolineBuilder {
           });
         }
 
-        return currentState || nextState;
+        return hitVar ? raw(`${hitVar} = 0;`, currentState) : currentState || nextState;
       }
 
       case 'For': {
@@ -588,7 +630,7 @@ module.exports = {
     const loops = context?.loops || [];
     return loopKind
       ? loops.some((loop) => loop.kind === loopKind)
-      : loops.length > 0;
+      : loops.some((loop) => loop.kind !== 'SELECT' && loop.kind !== 'CASE');
   },
 
   _peekPendingLoopClosure(kind = null) {
@@ -677,9 +719,18 @@ module.exports = {
     this.output.length = 0;
     this.indent = 0;
     this._emitHeader();
+    if (this.target === 'web' && this._usesLatinText()) this._emit('_runtime.latintext?.();');
     this._generateAstProgram(ast);
     this._emitFooter();
+    this._addRuntimeHelpers();
     return this.output.join('\n');
+  },
+
+  _addRuntimeHelpers() {
+    this.output[this.helpersIndex] = selectRuntimeHelpers(
+      this.output.slice(this.helpersIndex + 1),
+      this.target,
+    );
   },
 
   _parseProgramAst() {
@@ -893,6 +944,7 @@ module.exports = {
 
     const name = id.value;
     const isNewInDefFn = this.inDefFn && !this._hasVar(name);
+    this._requireDeclared(name);
     this._addVar(name);
     const storageName = this._resolveStorageName(name);
     this._setStorageOverride(name, storageName);
@@ -954,7 +1006,8 @@ module.exports = {
     let nextVariable = null;
     let nextVariableToken = null;
 
-    if (this._matchKw('NEXT')) {
+    // `NEXT x, y` closes the loop around it too, before a NEXT that follows.
+    if (!this._peekPendingLoopClosure('FOR') && this._matchKw('NEXT')) {
       const nextTokens = this._parseAstNextVariables();
       nextVariableToken = nextTokens[0] || null;
       nextVariable = nextVariableToken?.value || null;
@@ -991,7 +1044,7 @@ module.exports = {
             : /^[iu]64$/.test(variableType)
               ? `${storageName} = _qbInteger64(${storageName}, ${stepCode}, "+", ${variableType === 'u64'})`
               : `${storageName} += ${stepCode}`,
-        isDeclared: this.inDefFn,
+        isDeclared: this.inDefFn || this._isStaticStorage(storageName),
         start: startCode,
         end: endCode,
         step: stepCode,
@@ -1060,7 +1113,8 @@ module.exports = {
 
   _parseAstSelect(context = {}) {
     const location = this._astLoc(this._prev());
-    if (!this._matchKw('CASE')) {
+    const isEveryCase = this._matchWord('EVERYCASE');
+    if (!isEveryCase && !this._matchKw('CASE')) {
       this._raiseSyntaxError('Expected CASE after SELECT');
     }
 
@@ -1073,7 +1127,10 @@ module.exports = {
     const selectorVar = `_select_${((this._astTempId = (this._astTempId || 0) + 1))}`;
     prelude.push({
       kind: 'Raw',
-      code: [`var ${selectorVar} = ${selectorExpression};`],
+      code: [
+        `var ${selectorVar} = ${selectorExpression};`,
+        ...(isEveryCase ? [`var ${selectorVar}_hit = 0;`] : []),
+      ],
       containsJump: false,
     });
 
@@ -1139,6 +1196,7 @@ module.exports = {
         kind: 'Select',
         line: location.line,
         selectorVar,
+        hitVar: isEveryCase ? `${selectorVar}_hit` : null,
         cases,
         elseBody,
       },
@@ -1242,11 +1300,13 @@ module.exports = {
     const args = [];
     const argStorageNames = [];
     const argMetadataLiterals = [];
+    const argTypes = [];
 
     const params = this._parseProcedureParameterList();
     const declaredMetadata = new Map(params.map((param) => [param.name, param.metadata]));
     args.push(...params.map((param) => param.name));
 
+    const isStatic = this._matchKw('STATIC');
     this._skipNewlines();
     this._enterScope();
 
@@ -1255,19 +1315,23 @@ module.exports = {
     const staticStore = this._encodeStorageName(`static_${name}`);
     const resultVar = this._encodeStorageName(`result_${name}`);
 
-    this.currentProcedure = { name, storageName, staticStore, kind: procedureType };
+    this.currentProcedure = { name, storageName, staticStore, isStatic: false, kind: procedureType };
     if (procedureType === 'FUNCTION') {
       this.currentFunction = { name, resultVar };
     }
 
     args.forEach((arg) => {
-      const argStorageName = this._resolveStorageName(arg);
+      const isLive = this.liveParams.get(name)?.[args.indexOf(arg)];
+      const argStorageName = isLive
+        ? `_ref_${this._encodeStorageName(arg)}.v`
+        : this._resolveStorageName(arg);
       const argMetadata =
         declaredMetadata.get(arg) ||
         (typeof this._defaultMetadataForName === 'function'
           ? this._defaultMetadataForName(arg, false)
           : null);
       argStorageNames.push(argStorageName);
+      argTypes.push(this._argumentType(argMetadata));
       // Arrays and TYPE variables are passed by reference without coercion.
       argMetadataLiterals.push(
         argMetadata && argMetadata.kind !== 'array' && argMetadata.kind !== 'type'
@@ -1280,6 +1344,7 @@ module.exports = {
         this._setVarMetadata(arg, argMetadata);
       }
     });
+    this.currentProcedure.isStatic = isStatic;
 
     const body = this._parseAstBody({
       bodyType: 'PROCEDURE',
@@ -1312,6 +1377,7 @@ module.exports = {
       args,
       argStorageNames,
       argMetadataLiterals,
+      argTypes,
       staticStore,
       declarations,
       resultVar: procedureType === 'FUNCTION' ? resultVar : null,
@@ -1419,6 +1485,49 @@ module.exports = {
     };
   },
 
+  _parseAstReturn() {
+    const location = this._astLoc();
+    const label = this._isStmtEnd() ? null : this._consumeAstLabelRef();
+    return { kind: 'Return', label: label ? label.value : null, ...location };
+  },
+
+  /**
+   * `ON TIMER(5) GOSUB tick`, `ON KEY(1) GOSUB help`, `ON STRIG(0) mySub`: what
+   * runs when something happens. Returns null when ON has another meaning.
+   */
+  _parseAstOnEvent(location) {
+    const source = String(this._peek()?.value || '').toUpperCase();
+    const isPlain = source === 'UEVENT' || source === 'PEN';
+    const next = this.tokens[this.pos + 1];
+    if (!EVENT_SOURCES.has(source) || (!isPlain && next?.value !== '(')) return null;
+    if (this.tokens[this.pos]?.type === TokenType.IDENTIFIER && this._hasVar(this._peek().value)) return null;
+
+    const start = this.output.length;
+    this._advance();
+    const args = [];
+    if (this._matchPunc('(')) {
+      do {
+        args.push(this._parseExpr());
+      } while (this._matchPunc(','));
+      this._matchPunc(')');
+    }
+    const statement = { kind: 'OnEvent', source, args, label: null, call: null, ...location };
+    if (this._matchKw('GOSUB')) {
+      const label = this._consumeAstLabelRef();
+      if (!label) this._raiseSyntaxError('Expected label after GOSUB');
+      statement.label = label.value;
+    } else {
+      // The SUB runs later, with the argument that it has now.
+      const prelude = this._consumeCapturedRawNodes(start);
+      this._matchKw('CALL');
+      if (!this._check(TokenType.IDENTIFIER)) this._raiseSyntaxError(`Expected GOSUB or a SUB after ON ${source}`);
+      statement.values = this._parseCall({ implicit: true, isDeferred: true });
+      statement.call = this.output.splice(start).join(' ');
+      return [...prelude, statement];
+    }
+    return [...this._consumeCapturedRawNodes(start), statement];
+  },
+
   _parseAstError() {
     const location = this._astLoc();
     const prelude = [];
@@ -1441,6 +1550,8 @@ module.exports = {
     if (this._matchKw('ERROR')) {
       return this._parseAstOnError();
     }
+    const event = this._parseAstOnEvent(location);
+    if (event) return event;
 
     const prelude = [];
     const exprStart = this.output.length;
@@ -1569,6 +1680,8 @@ module.exports = {
     if (this._matchKw('FUNCTION')) {
       return { kind: 'Exit', target: 'FUNCTION', ...location };
     }
+    if (this._matchKw('SELECT')) return { kind: 'Exit', target: 'SELECT', ...location };
+    if (this._matchKw('CASE')) return { kind: 'Exit', target: 'CASE', ...location };
     if (this._matchKw('DEF')) {
       return { kind: 'Exit', target: this.inDefFn ? 'FUNCTION' : 'DEF', ...location };
     }
@@ -1716,6 +1829,39 @@ module.exports = {
   },
 
   _analyzeAstProgram(program) {
+    const statements = [];
+    const visit = (list) => {
+      for (const statement of list || []) {
+        if (!statement) continue;
+        statements.push(statement);
+        for (const nested of [statement.thenBody, statement.elseBody, statement.body?.statements || statement.body]) {
+          if (Array.isArray(nested)) visit(nested);
+        }
+        for (const clause of statement.cases || []) visit(clause.body);
+      }
+    };
+    visit(program.body.statements);
+    const hasProcedures = statements.some((statement) => statement.kind === 'Procedure');
+    this.mainLabels = new Set();
+    const noteLabels = (list) => {
+      for (const statement of list || []) {
+        if (!statement || statement.kind === 'Procedure') continue;
+        if (statement.kind === 'Label') this.mainLabels.add(statement.name);
+        for (const nested of [statement.thenBody, statement.elseBody, statement.body]) {
+          if (Array.isArray(nested)) noteLabels(nested);
+        }
+        for (const clause of statement.cases || []) noteLabels(clause.body);
+      }
+    };
+    noteLabels(program.body.statements);
+    this.hasErrorHandler = statements.some((statement) => statement.kind === 'OnError');
+    this.hasEvents = statements.some((statement) => statement.kind === 'OnEvent');
+    // The module-level code runs again, from a label, while a SUB waits: for
+    // an error inside the SUB, or for ON TIMER ... GOSUB.
+    this.hasNestedRuns = (this.hasErrorHandler && hasProcedures) || this.hasEvents;
+    this.hasRunLabels = statements.some((statement) => statement.runLabel);
+    program.body.isMain = true;
+    program.body.needsTrampoline = this.hasNestedRuns || this.hasRunLabels;
     this._analyzeAstBody(program.body, {
       procedureType: null,
       loops: [],
@@ -1723,6 +1869,7 @@ module.exports = {
   },
 
   _analyzeAstBody(body, context = {}) {
+    if (this.hasErrorHandler) body.needsTrampoline = true;
     body.labels = new Map();
     body.rawJumpNodes = [];
     body.gosubCount = 0;
@@ -1739,7 +1886,7 @@ module.exports = {
     this._analyzeAstStatementList(body.statements, body, bodyContext);
     this._validateAstLabelReferences(body.statements, body);
 
-    if (body.returnCount > 0 && body.gosubCount === 0) {
+    if (body.returnCount > 0 && body.gosubCount === 0 && !(body.isMain && this.hasEvents)) {
       this._reportAstDiagnostic(
         'error',
         'RETURN used without a corresponding GOSUB in the same body.',
@@ -1747,7 +1894,7 @@ module.exports = {
       );
     }
 
-    if (body.resumeCount > 0 && body.onErrorCount === 0) {
+    if (body.resumeCount > 0 && body.onErrorCount === 0 && !(body.isMain && this.hasErrorHandler)) {
       this._reportAstDiagnostic(
         'error',
         'RESUME used without a corresponding ON ERROR in the same body.',
@@ -1800,7 +1947,21 @@ module.exports = {
     for (const statement of statements || []) {
       if (!statement) continue;
 
-      if (statement.kind === 'Goto' || statement.kind === 'Gosub') {
+      if (statement.kind === 'OnEvent' && statement.label && !this.mainLabels.has(statement.label)) {
+        this._reportAstDiagnostic(
+          'error',
+          `ON ${statement.source} GOSUB ${statement.label}: Label not defined.`,
+          statement,
+        );
+        continue;
+      }
+
+      if (statement.runLabel && !this.mainLabels.has(statement.runLabel)) {
+        this._reportAstDiagnostic('error', `RUN ${statement.runLabel}: Label not defined.`, statement);
+        continue;
+      }
+
+      if (statement.kind === 'Goto' || statement.kind === 'Gosub' || (statement.kind === 'Return' && statement.label)) {
         if (!body.labels.has(statement.label)) {
           this._reportAstDiagnostic(
             'error',
@@ -1832,7 +1993,7 @@ module.exports = {
         (statement.targetType === TokenType.IDENTIFIER ||
           statement.targetType === TokenType.NUMBER)
       ) {
-        if (!body.labels.has(statement.target)) {
+        if (!body.labels.has(statement.target) && !this.mainLabels.has(statement.target)) {
           this._reportAstDiagnostic(
             'error',
             `ON ERROR GOTO ${statement.target}: Label not defined.`,
@@ -1978,6 +2139,15 @@ module.exports = {
           statement,
         );
       } else if (
+        (statement.target === 'SELECT' || statement.target === 'CASE') &&
+        !this._hasAstLoop(context, statement.target)
+      ) {
+        this._reportAstDiagnostic(
+          'error',
+          `EXIT ${statement.target} used outside a SELECT CASE block.`,
+          statement,
+        );
+      } else if (
         statement.target === 'SUB' &&
         context.procedureType !== 'SUB'
       ) {
@@ -2011,6 +2181,11 @@ module.exports = {
       return;
     }
 
+    if (statement.kind === 'OnEvent') {
+      body.needsTrampoline = true;
+      return;
+    }
+
     if (statement.kind === 'For') {
       if (
         statement.nextVariable &&
@@ -2034,10 +2209,14 @@ module.exports = {
     }
 
     if (statement.kind === 'Select') {
+      const selectContext = {
+        ...context,
+        loops: [...(context.loops || []), { kind: 'SELECT' }, { kind: 'CASE' }],
+      };
       for (const caseClause of statement.cases || []) {
-        this._analyzeAstStatementList(caseClause.body, body, context);
+        this._analyzeAstStatementList(caseClause.body, body, selectContext);
       }
-      this._analyzeAstStatementList(statement.elseBody, body, context);
+      this._analyzeAstStatementList(statement.elseBody, body, selectContext);
       return;
     }
 
@@ -2059,11 +2238,27 @@ module.exports = {
 
   _generateAstProgram(program) {
     for (const line of this.declarations) this._emit(line);
+    const start = this.output.length;
     this._generateAstBody(program.body, {
       topLevel: true,
       procedureType: null,
       resultVar: null,
     });
+    this._expandClear(start);
+  },
+
+  /** CLEAR gives every variable of the module its first value again. */
+  _expandClear(start) {
+    const values = [...this.moduleVariables].map(([name, initializer]) =>
+      initializer === null
+        ? `if (Array.isArray(${name})) ${name} = _clearArray(${name});`
+        : `if (${name} !== undefined) ${name} = ${initializer};`,
+    );
+    for (let index = start; index < this.output.length; index++) {
+      if (this.output[index].includes(CLEAR_MARK)) {
+        this.output[index] = this.output[index].replace(CLEAR_MARK, () => values.join(' '));
+      }
+    }
   },
 
   _generateAstBody(body, context = {}) {
@@ -2091,13 +2286,17 @@ module.exports = {
   _generateAstProcedure(procedure) {
     this._emit(`const ${procedure.staticStore} = Object.create(null);`);
     this._emit(
-      `async function ${procedure.storageName || procedure.name}(${(procedure.argStorageNames || procedure.args).join(', ')}) {`,
+      `async function ${procedure.storageName || procedure.name}(${(procedure.argStorageNames || procedure.args).map((name) => name.replace(/\.v$/, '')).join(', ')}) {`,
     );
     this.indent++;
+    const types = procedure.argTypes || [];
 
     (procedure.argStorageNames || []).forEach((argStorageName, index) => {
       const metadataLiteral = procedure.argMetadataLiterals?.[index];
-      if (metadataLiteral) {
+      if (metadataLiteral && argStorageName.endsWith('.v')) {
+        const ref = argStorageName.slice(0, -2);
+        this._emit(`${ref} = _qbParam(${ref}, ${metadataLiteral}, ${JSON.stringify(types[index])});`);
+      } else if (metadataLiteral) {
         this._emit(
           `${argStorageName} = _coerceTypedValue(${metadataLiteral}, ${argStorageName});`,
         );
@@ -2117,7 +2316,7 @@ module.exports = {
     // Tell the caller which parameters have a new value; see _qbCallByRef.
     const changedArgs = (this.changedParams.get(procedure.name) || [])
       .map((isChanged, index) => ({ isChanged, index, name: procedure.argStorageNames?.[index] }))
-      .filter((arg) => arg.isChanged && arg.name);
+      .filter((arg) => arg.isChanged && arg.name && !arg.name.endsWith('.v'));
     if (changedArgs.length > 0) {
       this._emit(`const _qbArgs = [${changedArgs.map((arg) => arg.name).join(', ')}];`);
       this._emit('try {');
@@ -2148,6 +2347,33 @@ module.exports = {
 
     this.indent--;
     this._emit(`} // END ${procedure.procedureType}`);
+    if (types.some(Boolean)) this._emit(`${procedure.storageName}.qbTypes = ${JSON.stringify(types)};`);
+  },
+
+  /**
+   * Writes the first line of a block that EXIT or CONTINUE may name. The line
+   * gets a JavaScript label only when a jump cannot do without it.
+   */
+  _openExitBlock(code, line, context, kind) {
+    this._emitTracked(code, line);
+    const block = { kind, headerIndex: this.output.length - 1, label: null };
+    return { ...context, blocks: [...(context.blocks || []), block] };
+  },
+
+  /** The label of the innermost block of a kind, or '' when it is the nearest. */
+  _exitLabel(context, isTarget, isPlainTarget) {
+    const blocks = context.blocks || [];
+    const index = blocks.findLastIndex(isTarget);
+    if (index < 0) return '';
+    if (!blocks.slice(index + 1).some(isPlainTarget) && isPlainTarget(blocks[index])) return '';
+    const block = blocks[index];
+    if (!block.label) {
+      this._exitLabelId = (this._exitLabelId || 0) + 1;
+      block.label = `_exit_${this._exitLabelId}`;
+      const header = this.output[block.headerIndex];
+      this.output[block.headerIndex] = header.replace(/^\s*/, (indent) => `${indent}${block.label}: `);
+    }
+    return ` ${block.label}`;
   },
 
   _generateStructuredStatements(statements, context = {}) {
@@ -2183,85 +2409,58 @@ module.exports = {
           this._emit('}');
           break;
 
-        case 'Select': {
-          let hasBranches = false;
-
-          for (const caseClause of statement.cases || []) {
-            const condition = joinConditions(caseClause.conditions);
-            const caseLine = typeof caseClause.line === 'number' ? caseClause.line : statement.line;
-            if (hasBranches) {
-              this._emitSourceTrace(caseLine);
-              this._emit(`} else if (${this._buildConditionTest(condition)}) {`);
-            } else {
-              this._emitTracked(`if (${this._buildConditionTest(condition)}) {`, caseLine);
-            }
-            this.indent++;
-            this._generateStructuredStatements(caseClause.body, context);
-            this.indent--;
-            hasBranches = true;
-          }
-
-          if (statement.elseBody?.length > 0) {
-            if (hasBranches) {
-              this._emit('} else {');
-            } else {
-              this._emitTracked('if (true) {', statement.line);
-            }
-            this.indent++;
-            this._generateStructuredStatements(statement.elseBody, context);
-            this.indent--;
-            hasBranches = true;
-          }
-
-          if (hasBranches) {
-            this._emit('}');
-          }
+        case 'Select':
+          this._generateStructuredSelect(statement, context);
           break;
-        }
 
-        case 'For':
-          this._emitTracked(
+        case 'For': {
+          const inner = this._openExitBlock(
             `for (${statement.isDeclared ? '' : 'var '}${statement.storageName || statement.variable} = ${statement.start}; (${statement.step} >= 0) ? ${statement.storageName || statement.variable} <= ${statement.end} : ${statement.storageName || statement.variable} >= ${statement.end}; ${statement.increment}) {`,
             statement.line,
+            context,
+            'FOR',
           );
           this.indent++;
           this._emit(LOOP_YIELD);
-          this._generateStructuredStatements(statement.body, context);
+          this._generateStructuredStatements(statement.body, inner);
           this.indent--;
           this._emit('}');
           break;
+        }
 
-        case 'While':
-          this._emitTracked(`while (${this._buildConditionTest(statement.condition)}) {`, statement.line);
+        case 'While': {
+          const inner = this._openExitBlock(
+            `while (${this._buildConditionTest(statement.condition)}) {`,
+            statement.line,
+            context,
+            'WHILE',
+          );
           this.indent++;
           this._emit(LOOP_YIELD);
-          this._generateStructuredStatements(statement.body, context);
+          this._generateStructuredStatements(statement.body, inner);
           this.indent--;
           this._emit('}');
           break;
+        }
 
-        case 'DoLoop':
-          if (statement.mode === 'PRETEST') {
-            this._emitTracked(
-              `while (${statement.negateCondition ? `!(${this._buildConditionTest(statement.condition)})` : this._buildConditionTest(statement.condition)}) {`,
-              statement.line,
-            );
-            this.indent++;
-            this._emit(LOOP_YIELD);
-            this._generateStructuredStatements(statement.body, context);
-            this.indent--;
-            this._emit('}');
-          } else {
-            this._emitTracked('do {', statement.line);
-            this.indent++;
-            this._emit(LOOP_YIELD);
-            this._generateStructuredStatements(statement.body, context);
-            this.indent--;
-            this._emit(
-              `} while (${statement.negateCondition ? `!(${this._buildConditionTest(statement.condition)})` : this._buildConditionTest(statement.condition)});`,
-            );
-          }
+        case 'DoLoop': {
+          const test = statement.negateCondition
+            ? `!(${this._buildConditionTest(statement.condition)})`
+            : this._buildConditionTest(statement.condition);
+          const isPretest = statement.mode === 'PRETEST';
+          const inner = this._openExitBlock(
+            isPretest ? `while (${test}) {` : 'do {',
+            statement.line,
+            context,
+            'DO',
+          );
+          this.indent++;
+          this._emit(LOOP_YIELD);
+          this._generateStructuredStatements(statement.body, inner);
+          this.indent--;
+          this._emit(isPretest ? '}' : `} while (${test});`);
           break;
+        }
 
         case 'Exit':
           if (statement.target === 'SUB') {
@@ -2272,7 +2471,14 @@ module.exports = {
               statement.line,
             );
           } else {
-            this._emitTracked('break;', statement.line);
+            const label = this._exitLabel(
+              context,
+              (block) =>
+                block.kind === statement.target ||
+                (statement.target === 'CASE' && block.kind === 'SELECT'),
+              (block) => LOOP_KINDS.has(block.kind),
+            );
+            this._emitTracked(`break${label};`, statement.line);
           }
           break;
 
@@ -2302,24 +2508,90 @@ module.exports = {
     }
   },
 
+  _generateStructuredSelect(statement, context) {
+    const { hitVar } = statement;
+    const cases = statement.cases || [];
+    let hasBranches = false;
+    let inner = context;
+
+    for (const caseClause of cases) {
+      const test = this._buildConditionTest(joinConditions(caseClause.conditions));
+      const caseLine = typeof caseClause.line === 'number' ? caseClause.line : statement.line;
+      if (hitVar) {
+        // SELECT EVERYCASE: the cases do not depend on each other.
+        if (!hasBranches) {
+          inner = this._openExitBlock('{', statement.line, context, 'SELECT');
+          this.indent++;
+        }
+        const caseContext = this._openExitBlock(`if (${test}) {`, caseLine, inner, 'CASE');
+        this.indent++;
+        this._emit(`${hitVar} = -1;`);
+        this._generateStructuredStatements(caseClause.body, caseContext);
+        this.indent--;
+        this._emit('}');
+        hasBranches = true;
+        continue;
+      }
+      if (hasBranches) {
+        this._emitSourceTrace(caseLine);
+        this._emit(`} else if (${test}) {`);
+      } else {
+        inner = this._openExitBlock(`if (${test}) {`, caseLine, context, 'SELECT');
+      }
+      this.indent++;
+      this._generateStructuredStatements(caseClause.body, inner);
+      this.indent--;
+      hasBranches = true;
+    }
+
+    if (statement.elseBody?.length > 0) {
+      if (hitVar && hasBranches) this._emit(`if (!${hitVar}) {`);
+      else if (hasBranches) this._emit('} else {');
+      else inner = this._openExitBlock('if (true) {', statement.line, context, 'SELECT');
+      this.indent++;
+      this._generateStructuredStatements(statement.elseBody, inner);
+      this.indent--;
+      if (hitVar && hasBranches) this._emit('}');
+      else hasBranches = true;
+    }
+
+    if (hitVar && cases.length > 0) this.indent--;
+    if (hasBranches) this._emit('}');
+  },
+
   _generateTrampolineBody(body, context = {}) {
     const builder = new TrampolineBuilder(this, body, context);
     const machine = builder.build();
     const loopLabel = `_qbMainLoop_${body.name?.replace(/[^A-Za-z0-9_$]/g, '_') || 'main'}`;
 
+    const isNested = Boolean(body.isMain && this.hasNestedRuns);
+    const startStates = this.hasRunLabels ? `${this._mainLabelStates(machine)}[_qbStartLabel] || ` : '';
+    const entryState = `${startStates}${stateLiteral(machine.entryState)}`;
     this._emit('{');
     this.indent++;
-    this._emit(`let _pc = ${stateLiteral(machine.entryState)};`);
-    this._emit('const _gosubStack = [];');
+    const declarationsIndex = this.output.length;
     this._emit('let _errorHandlerMode = "OFF";');
     this._emit('let _errorHandlerState = null;');
+    this._emit('let _handlingRuntimeError = false;');
+    if (isNested) {
+      this._generateNestedRunHooks(machine);
+      this._emit('const _qbRunMain = async (_pc, _run = null) => {');
+      this.indent++;
+    } else {
+      this._emit(`let _pc = ${body.isMain ? entryState : stateLiteral(machine.entryState)};`);
+    }
+    this._emit('const _gosubStack = [];');
     this._emit(`let _errorResumeState = ${stateLiteral(machine.endState)};`);
     this._emit(`let _errorFaultState = ${stateLiteral(machine.endState)};`);
-    this._emit('let _lastRuntimeError = null;');
-    this._emit('let _handlingRuntimeError = false;');
+    this._emit(`let _lastRuntimeError = ${isNested ? '_run?.error || null' : 'null'};`);
     this._emit(`${loopLabel}: while (true) {`);
     this.indent++;
-    this._emit(LOOP_YIELD);
+    if (isNested) {
+      this._emit(`try { ${LOOP_YIELD} } catch (_unwind) {`);
+      this._emit('  if (_run || !_unwind?.isUnwind) throw _unwind;');
+      this._emit('  _pc = _unwind.state;');
+      this._emit('}');
+    } else this._emit(LOOP_YIELD);
     this._emit('switch (_pc) {');
     this.indent++;
 
@@ -2328,11 +2600,11 @@ module.exports = {
       this.indent++;
       this._emit('try {');
       this.indent++;
-      this._emitTrampolineState(state, machine, loopLabel);
+      this._emitTrampolineState(state, machine, loopLabel, isNested);
       this.indent--;
       this._emit('} catch (_stateError) {');
       this.indent++;
-      this._emitTrampolineErrorHandler(state, machine, loopLabel);
+      this._emitTrampolineErrorHandler(state, machine, loopLabel, isNested, !body.isMain && this.hasNestedRuns);
       this.indent--;
       this._emit('}');
       this.indent--;
@@ -2343,6 +2615,10 @@ module.exports = {
     this.indent++;
     if (context.procedureType === 'FUNCTION' && context.resultVar) {
       this._emit(`return ${context.resultVar};`);
+    } else if (isNested) {
+      // The program ends, also when an error handler gets here without RESUME.
+      this._emit('if (_run) throw "__END__";');
+      this._emit('return;');
     } else {
       this._emit(`break ${loopLabel};`);
     }
@@ -2352,7 +2628,7 @@ module.exports = {
     this._emit('default: {');
     this.indent++;
     this._emit(
-      'throw _qbMakeRuntimeError(57, "Internal error: invalid program counter " + _pc, _currentSourceLine);',
+      'throw _qbMakeRuntimeError(51, "Internal error: invalid program counter " + _pc, _currentSourceLine);',
     );
     this.indent--;
     this._emit('}');
@@ -2361,11 +2637,55 @@ module.exports = {
     this._emit('}');
     this.indent--;
     this._emit('}');
+    if (isNested) {
+      this.indent--;
+      this._emit('};');
+      this._emit(`await _qbRunMain(${entryState});`);
+      this._hoistVariables(declarationsIndex);
+    }
     this.indent--;
     this._emit('}');
   },
 
-  _emitTrampolineErrorHandler(state, machine, loopLabel) {
+  /** An object literal with the state of every label of the module. */
+  _mainLabelStates(machine) {
+    const labels = [...this.mainLabels].map(
+      (label) => `${JSON.stringify(label)}: ${stateLiteral(machine.labelTargets.get(label) ?? machine.endState)}`,
+    );
+    return `({ ${labels.join(', ')} })`;
+  },
+
+  /** What an error in a SUB and ON TIMER ... GOSUB do in the module's code. */
+  _generateNestedRunHooks(machine) {
+    this._emit(`const _qbMainLabels = ${this._mainLabelStates(machine)};`);
+    this._emit('_qbSetErrorHandler = (label) => {');
+    this._emit('  _errorHandlerMode = label === null ? "OFF" : label === undefined ? "RESUME_NEXT" : "GOTO";');
+    this._emit('  _errorHandlerState = label ? _qbMainLabels[label] : null;');
+    this._emit('};');
+    this._emit('_qbHandleError = async (error) => {');
+    this._emit('  if (error?.isUnwind || _handlingRuntimeError || _errorHandlerMode === "OFF") throw error;');
+    this._emit('  if (_errorHandlerMode === "RESUME_NEXT") return "NEXT";');
+    this._emit('  _handlingRuntimeError = true;');
+    this._emit('  return _qbRunMain(_errorHandlerState, { error });');
+    this._emit('};');
+    this._emit('_qbRunGosub = (label) => _qbRunMain(_qbMainLabels[label], { isEvent: true });');
+  },
+
+  /** Variables of the module keep their values between runs of its code. */
+  _hoistVariables(start) {
+    const names = new Set();
+    for (let index = start; index < this.output.length; index++) {
+      this.output[index] = this.output[index].replace(/^(\s*)var ([\w$]+)( = |;)/, (_match, indent, name, rest) => {
+        names.add(name);
+        return rest === ';' ? `${indent};` : `${indent}${name}${rest}`;
+      });
+    }
+    if (names.size > 0) {
+      this.output[start] = `${indentOf(this.output[start])}var ${[...names].join(', ')};\n${this.output[start]}`;
+    }
+  },
+
+  _emitTrampolineErrorHandler(state, machine, loopLabel, isNested, isProcedure) {
     const resumeState = stateLiteral(
       (() => {
         const target = state.errorResumeState ?? state.nextState ?? machine.endState;
@@ -2375,11 +2695,19 @@ module.exports = {
       })(),
     );
 
-    this._emit('if (_stateError === "__END__" || _stateError === "STOP") {');
+    this._emit('if (_stateError === "__END__" || _stateError === "STOP" || _stateError?.type) {');
     this.indent++;
     this._emit('throw _stateError;');
     this.indent--;
     this._emit('}');
+    if (isNested) {
+      // RESUME label after an error in a SUB: the SUB ends here.
+      this._emit('if (_stateError?.isUnwind) {');
+      this._emit('  if (_run) throw _stateError;');
+      this._emit('  _pc = _stateError.state;');
+      this._emit(`  continue ${loopLabel};`);
+      this._emit('}');
+    }
     this._emit('const _normalizedStateError = _qbNormalizeRuntimeError(_stateError, _currentSourceLine);');
     this._emit('if (_handlingRuntimeError) {');
     this.indent++;
@@ -2402,10 +2730,18 @@ module.exports = {
     this._emit(`continue ${loopLabel};`);
     this.indent--;
     this._emit('}');
+    if (isProcedure) {
+      this._emit('if (_stateError?.isUnwind) throw _stateError;');
+      this._emit(
+        `_pc = (await _qbHandleError(_normalizedStateError)) === "NEXT" ? ${resumeState} : ${stateLiteral(state.id)};`,
+      );
+      this._emit(`continue ${loopLabel};`);
+      return;
+    }
     this._emit('throw _normalizedStateError;');
   },
 
-  _emitTrampolineState(state, machine, loopLabel) {
+  _emitTrampolineState(state, machine, loopLabel, isNested) {
     const resolveState = (target) => {
       if (target === machine.endState) return machine.endState;
       if (machine.labelTargets.has(target)) return machine.labelTargets.get(target);
@@ -2468,11 +2804,28 @@ module.exports = {
       return;
     }
 
+    if (state.kind === 'onEvent') {
+      const { source, args, label, call, values } = state.statement;
+      const action = label ? `() => _qbRunGosub(${JSON.stringify(label)})` : `((..._args) => async () => { ${call} })(${values.join(', ')})`;
+      this._emit(`_xOnEvent(${[JSON.stringify(source), `[${args.join(', ')}]`, action].join(', ')});`);
+      this._emit(`_pc = ${stateLiteral(resolveState(state.nextState))};`);
+      this._emit(`continue ${loopLabel};`);
+      return;
+    }
+
     if (state.kind === 'return') {
+      if (isNested) {
+        // RETURN label also leaves the SUB that the event interrupted.
+        const result = state.targetLabel
+          ? `throw { isUnwind: true, state: ${stateLiteral(resolveState(state.targetLabel))} };`
+          : 'return;';
+        this._emit(`if (_run?.isEvent && _gosubStack.length === 0) ${result}`);
+      }
       this._emit(
         'if (_gosubStack.length === 0) throw _qbMakeRuntimeError(3, undefined, _currentSourceLine);',
       );
       this._emit('_pc = _gosubStack.pop();');
+      if (state.targetLabel) this._emit(`_pc = ${stateLiteral(resolveState(state.targetLabel))};`);
       this._emit(`continue ${loopLabel};`);
       return;
     }
@@ -2522,6 +2875,9 @@ module.exports = {
         if (state.target === '0') {
           this._emit('_errorHandlerMode = "OFF";');
           this._emit('_errorHandlerState = null;');
+          if (this.hasNestedRuns && !isNested) this._emit('_qbSetErrorHandler(null);');
+        } else if (!machine.labelTargets.has(state.target) && this.mainLabels.has(state.target)) {
+          this._emit(`_qbSetErrorHandler(${JSON.stringify(state.target)});`);
         } else {
           this._emit('_errorHandlerMode = "GOTO";');
           this._emit(`_errorHandlerState = ${stateLiteral(resolveState(state.target))};`);
@@ -2547,6 +2903,15 @@ module.exports = {
       this.indent--;
       this._emit('}');
       this._emit('_handlingRuntimeError = false;');
+      if (isNested) {
+        const target =
+          state.mode === 'NEXT'
+            ? 'return "NEXT";'
+            : state.mode === 'TARGET' && String(state.target) !== '0'
+              ? `throw { isUnwind: true, state: ${stateLiteral(resolveState(state.target))} };`
+              : 'return "RETRY";';
+        this._emit(`if (_run?.error) ${target.startsWith('return') ? target : `{ ${target} }`}`);
+      }
       this._emit('const _resumeTargetState = (() => {');
       this.indent++;
       if (state.mode === 'NEXT') {
