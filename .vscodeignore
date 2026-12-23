@@ -27,3 +27,5 @@ languageData.js
 providers.js
 # Old local bundle output; the extension runs from out/.
 dist/**
+# Pictures of the README; the Marketplace page takes them from GitHub.
+assets/showcase/**
