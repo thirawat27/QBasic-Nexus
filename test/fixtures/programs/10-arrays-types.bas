@@ -27,5 +27,5 @@ NEXT r
 PRINT grid(2, 1)
 
 ' ---- expected output (checked by hand) ----
-' EXPECT: Best: Bo50
-' EXPECT: 7
+' EXPECT: Best: Bo 50
+' EXPECT:  7

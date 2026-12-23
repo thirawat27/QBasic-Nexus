@@ -9,5 +9,5 @@
 
 ' ---- expected output (checked by hand) ----
 ' EXPECT: Before
-' EXPECT: Trapped error5
+' EXPECT: Trapped error 5
 ' EXPECT: After

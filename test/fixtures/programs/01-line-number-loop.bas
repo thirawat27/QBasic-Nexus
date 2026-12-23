@@ -7,7 +7,7 @@
 70 END
 
 ' ---- expected output (checked by hand) ----
-' EXPECT: Count1
-' EXPECT: Count2
-' EXPECT: Count3
+' EXPECT: Count 1
+' EXPECT: Count 2
+' EXPECT: Count 3
 ' EXPECT: Done

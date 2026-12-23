@@ -30,6 +30,6 @@ SUB Describe (BYVAL n AS INTEGER, label$)
 END SUB
 
 ' ---- expected output (checked by hand) ----
-' EXPECT: 95887060
-' EXPECT: Average:78.25
-' EXPECT: 3rounded
+' EXPECT:  95  88  70  60
+' EXPECT: Average: 78.25
+' EXPECT:  3 rounded

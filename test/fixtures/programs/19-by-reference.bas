@@ -44,12 +44,12 @@ SUB Outer (y)
     y = -1
 END SUB
 
-' EXPECT: 3
-' EXPECT: 3
-' EXPECT: 1
-' EXPECT: 10
+' EXPECT:  3
+' EXPECT:  3
+' EXPECT:  1
+' EXPECT:  10
 ' EXPECT: xy, z
-' EXPECT: 12
-' EXPECT: 2
-' EXPECT: 3
-' EXPECT: 6
+' EXPECT:  12
+' EXPECT:  2
+' EXPECT:  3
+' EXPECT:  6

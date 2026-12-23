@@ -362,7 +362,7 @@ test('INPUT shows a question mark and reads several values from one line', async
     },
   );
   assertEqualLists(prompts, ['Name? ', 'Name: ', '? ', 'Two? ', 'Two? ', 'Two? ', 'L', '? ', '? ', '? ']);
-  assertEqualLists([printed], ['Redo from start\n'.repeat(3) + 'AnnBobCid5x, yDan0  15\n']);
+  assertEqualLists([printed], ['Redo from start\n'.repeat(3) + 'AnnBobCid 5 x, yDan 0  15 \n']);
 });
 
 test('WHILE _MOUSEINPUT: WEND ends', async () => {
@@ -378,6 +378,19 @@ test('Every tutorial lesson runs without an error', async () => {
       runtime.sleep = async () => {};
     });
     if (printed.includes('ERROR ')) failed.push(`${lesson.id}: ${printed}`);
+  }
+  assertEqualLists(failed, []);
+});
+
+test('The answer of every tutorial lesson passes its own check', async () => {
+  // The stand-in screen of these tests has no columns for TAB and no pixels for POINT.
+  const skipped = /\bINPUT "|\b(?:SOUND|PLAY|BEEP|TAB|POINT)\b/;
+  const failed = [];
+  for (const { id, template, matchRegex } of TUTORIALS.filter((lesson) => !skipped.test(lesson.template))) {
+    const printed = await runInCrt(template, (runtime) => {
+      runtime.sleep = async () => {};
+    });
+    if (!new RegExp(matchRegex.source, matchRegex.flags).test(printed)) failed.push(`${id}: ${printed}`);
   }
   assertEqualLists(failed, []);
 });
@@ -402,6 +415,12 @@ test('PRINT USING formats numbers and text like QB64', () => {
   for (const [format, values, expected] of cases) {
     assertEqualLists([format, runtime.printusing(format, ...values)], [format, expected]);
   }
+});
+
+test('PRINT USING shows the exponent of a DOUBLE with a D', async () => {
+  // Output of QB64 2.1.
+  const code = 'q = 12345.678: q# = q\nPRINT USING "##.##^^^^"; q; q#; 5\nPRINT USING "####.##"; -1.005';
+  assertEqualLists([await runInCrt(code)], [' 1.23E+04 1.23D+04 5.00E+00\n  -1.00\n']);
 });
 
 test('INPUT # reads numbers up to a space and text up to a comma', async () => {

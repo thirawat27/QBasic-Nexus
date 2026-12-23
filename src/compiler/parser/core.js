@@ -153,6 +153,10 @@ module.exports = {
     this.constants = new Map();
     /** @type {Set<string>} FUNCTION and DEF FN names, callable without `()` */
     this.functionNames = new Set();
+    /** Type of the expression parsed last, see numbers.js */
+    this.exprType = null;
+    /** @type {Map<string, any>} Types of CONST names, by storage name */
+    this.constTypes = new Map();
     /** @type {string[]} Module-level lines that run before the program */
     this.declarations = [];
     /** @type {Map<string, boolean[]>} Parameters a SUB or FUNCTION may change */
@@ -1198,7 +1202,7 @@ const _SNDRATE = _runtime.sndrate || (() => 44100);
 const _SNDRAWDONE = _runtime.sndrawdone || (() => -1);
 
 // RGB Color Functions
-const _RGB32 = _runtime.rgb32 || ((r, g, b, a) => ((a||255) << 24) | (r << 16) | (g << 8) | b);
+const _RGB32 = _runtime.rgb32 || ((r, g, b, a) => (((a||255) << 24) | (r << 16) | (g << 8) | b) >>> 0);
 const _RGBA32 = _runtime.rgba32 || _RGB32;
 const _RED32 = _runtime.red32 || ((c) => (c >> 16) & 0xFF);
 const _GREEN32 = _runtime.green32 || ((c) => (c >> 8) & 0xFF);
@@ -1251,7 +1255,7 @@ const _writeQuoted   = _runtime.writeQuoted   || ((v) => typeof v === 'string' ?
 const _writeFileLine = typeof _runtime.writeFileLine === 'function'
   ? _runtime.writeFileLine.bind(_runtime)
   : (async (filenum, line) => {
-    await _printFile(filenum, String(line ?? '') + '\\n');
+    await _printFile(filenum, String(line ?? '') + _FILE_NEWLINE);
   });
 
 // MID$ assignment helper
@@ -1342,10 +1346,87 @@ function _createMemBlock(view, metadata = {}) {
     imageHandle: metadata.imageHandle ?? null,
     sync: typeof metadata.sync === 'function' ? metadata.sync : null,
     freed: false,
+    SIZE: Number(metadata.byteLength) || memView.length || 0,
+    ELEMENTSIZE: metadata.elementSize || 1,
+    OFFSET: 0,
   };
 }
 
-function _syncMemoryBlock(mem) {
+/** Reads the variable behind _MEM(variable) into the bytes about to be used. */
+function _loadMemoryBlock(mem, offset, count) {
+  mem?.load?.(Math.max(0, Math.trunc(Number(offset) || 0)), Math.max(0, Number(count) || 0));
+}
+
+function _memCells(size, cellCount, read, write) {
+  const view = new Uint8Array(size * cellCount);
+  const eachCell = (offset, count, action) => {
+    const last = Math.min(cellCount, Math.ceil((offset + count) / size));
+    for (let cell = Math.floor(offset / size); cell < last; cell++) action(cell);
+  };
+  const block = _createMemBlock(view, { elementSize: size });
+  block.load = (offset, count) => eachCell(offset, count, (cell) => {
+    view.set(_binaryStringToBytes(read(cell), size), cell * size);
+  });
+  block.store = (offset, count) => eachCell(offset, count, (cell) => {
+    write(cell, _bytesToBinaryString(view.subarray(cell * size, (cell + 1) * size)));
+  });
+  return block;
+}
+
+/** _MEM(variable): the block and the variable share their value. */
+function _memVariable(getValue, setValue, spec) {
+  const size = _typedValueByteLength(spec);
+  if (!size) return _mem(getValue());
+  return _memCells(
+    size,
+    1,
+    () => _serializeTypedValue(getValue(), spec),
+    (cell, data) => setValue(_deserializeTypedValue(data, spec)),
+  );
+}
+
+/** _MEM(list()) or _MEM(list(2)): from that element to the last one. */
+function _memArray(getArray, spec, ...indices) {
+  const size = _typedValueByteLength(spec);
+  const bounds = _arrayBounds(getArray());
+  if (!size || !bounds) return _mem(getArray());
+
+  // The first index moves fastest in memory.
+  const lengths = bounds.map((bound) => bound.upper - bound.lower + 1);
+  const total = lengths.reduce((product, length) => product * length, 1);
+  let first = 0;
+  if (indices.length > 0) {
+    _qbAssertArrayPath(getArray(), ...indices);
+    for (let depth = bounds.length - 1; depth >= 0; depth--) {
+      first = first * lengths[depth] + (_coerceArrayIndex(indices[depth]) - bounds[depth].lower);
+    }
+  }
+  const locate = (cell) => {
+    let rest = first + cell;
+    let parent = getArray();
+    for (let depth = 0; ; depth++) {
+      const index = bounds[depth].lower + (rest % lengths[depth]);
+      if (depth === bounds.length - 1) return [parent, index];
+      rest = Math.floor(rest / lengths[depth]);
+      parent = parent[index];
+    }
+  };
+  return _memCells(
+    size,
+    total - first,
+    (cell) => {
+      const [parent, index] = locate(cell);
+      return _serializeTypedValue(parent[index], spec);
+    },
+    (cell, data) => {
+      const [parent, index] = locate(cell);
+      parent[index] = _deserializeTypedValue(data, spec);
+    },
+  );
+}
+
+function _syncMemoryBlock(mem, offset, count) {
+  if (mem && !mem.freed) mem.store?.(offset, count);
   if (mem && typeof mem.sync === 'function' && !mem.freed) {
     mem.sync();
   }
@@ -1486,21 +1567,29 @@ function _memcopy(src, srcOff, bytes, dst, dstOff) {
 
   if (safeCount <= 0) return;
 
+  _loadMemoryBlock(src, sourceOffset, safeCount);
+  _loadMemoryBlock(dst, destinationOffset, safeCount);
   const sourceEnd = sourceOffset + safeCount;
   destinationView.set(sourceView.subarray(sourceOffset, sourceEnd), destinationOffset);
-  _syncMemoryBlock(dst);
+  _syncMemoryBlock(dst, destinationOffset, safeCount);
 }
 
-function _memfill(mem, off, bytes, val) {
+function _memfill(mem, off, bytes, val, spec) {
   const view = _coerceMemoryView(mem);
   const offset = Math.max(0, Math.trunc(Number(off) || 0));
   const byteCount = Math.max(0, Math.trunc(Number(bytes) || 0));
-  const fillValue = _normalizeByte(val);
+  const pattern = spec
+    ? _binaryStringToBytes(_serializeTypedValue(val, spec))
+    : [_normalizeByte(val)];
 
   if (offset >= view.length || byteCount <= 0) return;
 
-  view.fill(fillValue, offset, Math.min(view.length, offset + byteCount));
-  _syncMemoryBlock(mem);
+  const end = Math.min(view.length, offset + byteCount);
+  _loadMemoryBlock(mem, offset, end - offset);
+  for (let index = offset; index < end; index++) {
+    view[index] = pattern[(index - offset) % pattern.length];
+  }
+  _syncMemoryBlock(mem, offset, end - offset);
 }
 
 function _memread(mem, off, bytes) {
@@ -1508,6 +1597,7 @@ function _memread(mem, off, bytes) {
   const offset = Math.max(0, Math.trunc(Number(off) || 0));
   const byteCount = Math.max(0, Math.trunc(Number(bytes) || 0));
   if (offset >= view.length || byteCount <= 0) return '';
+  _loadMemoryBlock(mem, offset, byteCount);
   return _bytesToBinaryString(
     view.slice(offset, Math.min(view.length, offset + byteCount)),
   );
@@ -1524,8 +1614,9 @@ function _memwrite(mem, off, data) {
 
   if (offset >= view.length || safeCount <= 0) return;
 
+  _loadMemoryBlock(mem, offset, safeCount);
   view.set(payload.subarray(0, safeCount), offset);
-  _syncMemoryBlock(mem);
+  _syncMemoryBlock(mem, offset, safeCount);
 }
 
 function _memget(mem, off, spec, sampleValue) {
@@ -1752,10 +1843,11 @@ function _serializeScalarValue(typeName, value) {
     case 'SINGLE':
       view.setFloat32(0, numericValue, true);
       break;
+    case 'UNSIGNED INTEGER64':
     case 'INTEGER64':
     case '_INTEGER64':
       if (typeof view.setBigInt64 === 'function') {
-        view.setBigInt64(0, BigInt(Math.trunc(numericValue)), true);
+        view.setBigInt64(0, BigInt(_coerceScalarValue(normalizedType, value) || 0), true);
         break;
       }
       view.setFloat64(0, numericValue, true);
@@ -1802,10 +1894,12 @@ function _deserializeScalarValue(typeName, data) {
       return view.getInt32(0, true);
     case 'SINGLE':
       return view.getFloat32(0, true);
+    case 'UNSIGNED INTEGER64':
+      return _qbPlainInteger(view.getBigUint64(0, true));
     case 'INTEGER64':
     case '_INTEGER64':
       if (typeof view.getBigInt64 === 'function') {
-        return Number(view.getBigInt64(0, true));
+        return _qbPlainInteger(view.getBigInt64(0, true));
       }
       return view.getFloat64(0, true);
     case 'DOUBLE':
@@ -3215,6 +3309,10 @@ async function _closeAll() {
   }
 }
 
+// Ends a line in a file. QB64 writes CR LF on Windows, so LOF counts both.
+const _FILE_NEWLINE = (typeof _runtime !== 'undefined' && _runtime.fileNewline) ||
+  (typeof process !== 'undefined' && process.platform === 'win32' ? '\\r\\n' : '\\n');
+
 async function _printFile(filenum, text) {
   const handle = _getFileHandle(filenum);
   if (!handle) return;
@@ -3245,7 +3343,7 @@ async function _writeFile(filenum, ...values) {
       }
       return String(value);
     })
-    .join(',') + '\\n';
+    .join(',') + _FILE_NEWLINE;
   _assertFileLockAllowed(handle, 'write', handle.pos, Math.max(1, encoded.length));
 
   if (_writeFileFunc) {
@@ -3680,15 +3778,59 @@ function INSTR(start, str, find) {
 // PRINT a; b -- numbers next to each other stay apart, as in QBasic, where a
 // number is printed with a space after it and a space or minus sign before it.
 function _printItems(...items) {
-  let text = '';
-  let afterNumber = false;
-  for (const item of items) {
-    const isNumber = typeof item === 'number';
-    if (isNumber && afterNumber) text += item < 0 ? ' ' : '  ';
-    text += String(item);
-    afterNumber = isNumber;
+  return items.join('');
+}
+
+/** A number as QB64 writes it: 7 digits of a SINGLE, 16 digits of a DOUBLE. */
+function _qbNumberText(value, type) {
+  if (typeof value === 'bigint') return String(value);
+  const number = _qbNumber(value);
+  if (type ? type[0] !== 'f' : Number.isSafeInteger(number)) return String(number);
+  // Without a known type, a value that only a SINGLE can hold shows as one.
+  const isSingle = type
+    ? type === 'f32'
+    : Math.fround(number) === number && String(Math.abs(number)).length > 10;
+  const size = isSingle ? 7 : 16;
+  const single = Math.fround(number);
+  const shown = Math.abs(isSingle && Number.isFinite(single) ? single : number);
+  let [mantissa, power] = shown.toExponential(size - 1).split('e');
+  // QB64 rounds a DOUBLE once more when its 16th digit is a 9.
+  if (!isSingle && /^\\d\\.\\d*9$/.test(mantissa)) [mantissa, power] = shown.toExponential(14).split('e');
+  const digits = mantissa.replace('.', '').replace(/0+$/, '');
+  const exponent = Number(power);
+  const sign = number < 0 ? '-' : '';
+  if (!digits) return '0';
+  if (exponent >= size || (exponent < 0 && digits.length - exponent - 1 > size)) {
+    return sign + digits[0] + (digits.length > 1 ? '.' + digits.slice(1) : '') +
+      (isSingle ? 'E' : 'D') + (exponent < 0 ? '-' : '+') + String(Math.abs(exponent)).padStart(2, '0');
   }
-  return text;
+  if (exponent < 0) return sign + '.' + '0'.repeat(-exponent - 1) + digits;
+  const whole = digits.slice(0, exponent + 1).padEnd(exponent + 1, '0');
+  const fraction = digits.slice(exponent + 1);
+  return sign + whole + (fraction ? '.' + fraction : '');
+}
+
+/** STR$: a space stands where the minus sign would be. */
+function _qbStr(value, type) {
+  const text = _qbNumberText(value, type);
+  return text[0] === '-' ? text : ' ' + text;
+}
+
+/** A value of PRINT: a number has a space on both sides. */
+function _qbItem(value, type) {
+  return typeof value === 'number' || typeof value === 'bigint' || type
+    ? _qbStr(value, type) + ' '
+    : String(value ?? '');
+}
+
+/** A number of WRITE: no spaces. */
+function _qbBare(value, type) {
+  return _qbNumberText(value, type);
+}
+
+/** A DOUBLE for PRINT USING, with the letter that its exponent gets. */
+function _qbUsing(value, letter) {
+  return Object.assign(new Number(_qbNumber(value)), { exponentLetter: letter });
 }
 
 // TRUE/FALSE constants
@@ -3864,8 +4006,15 @@ function _qbBooleanValue(value) {
 function _qbCond(value) {
   return _qbNumber(value) !== 0;
 }
-function _qbBitwiseOperand(value) {
-  return _qbBankersRound(_qbNumber(value)) | 0;
+/** Both numbers in 32 bits, or null when one of them needs 64. */
+function _qbBitwiseOperands(left, right) {
+  const a = _qbBankersRound(left);
+  const b = _qbBankersRound(right);
+  return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? [a, b] : null;
+}
+
+function _qbBitwise64(left, right, operation) {
+  return _qbWrap(operation(BigInt(_qbBankersRound(left)), BigInt(_qbBankersRound(right))), 64, false);
 }
 function _qbPrepareComparison(left, right) {
   const leftIsString = typeof left === 'string';
@@ -3885,8 +4034,8 @@ function _qbPrepareComparison(left, right) {
 
   return {
     kind: 'number',
-    left: _qbNumber(left),
-    right: _qbNumber(right),
+    left: typeof left === 'bigint' ? left : _qbNumber(left),
+    right: typeof right === 'bigint' ? right : _qbNumber(right),
   };
 }
 function _qbStringEq(left, right) {
@@ -3923,6 +4072,7 @@ function _qbFinite(value) {
   return value;
 }
 function _qbBankersRound(value) {
+  if (typeof value === 'bigint') return value;
   const numeric = _qbNumber(value);
   const sign = numeric < 0 ? -1 : 1;
   const absolute = Math.abs(numeric);
@@ -3935,6 +4085,11 @@ function _qbOverflowIfOutside(value, min, max) {
   }
   return value;
 }
+function _qbInt32(value) {
+  const rounded = _qbBankersRound(value);
+  return typeof rounded === 'bigint' ? Number(BigInt.asIntN(32, rounded)) : rounded | 0;
+}
+
 function _coerceScalarValue(typeName, value) {
   const normalizedType = _normalizeConversionType(typeName);
 
@@ -3958,23 +4113,25 @@ function _coerceScalarValue(typeName, value) {
 
   switch (normalizedType) {
     case 'INTEGER':
-      return _cint(value);
+      return (_qbInt32(value) << 16) >> 16;
     case 'LONG':
-      return _clng(value);
+      return _qbInt32(value);
     case 'SINGLE':
       return _csng(value);
     case 'DOUBLE':
       return _cdbl(value);
     case 'UNSIGNED INTEGER':
-      return _qbBankersRound(value) & 0xFFFF;
+      return _qbInt32(value) & 0xFFFF;
     case 'UNSIGNED LONG':
-      return _qbBankersRound(value) >>> 0;
+      return _qbInt32(value) >>> 0;
     case 'BYTE':
-      return (_qbBankersRound(value) << 24) >> 24;
+      return (_qbInt32(value) << 24) >> 24;
     case 'UNSIGNED BYTE':
-      return _qbBankersRound(value) & 0xFF;
+      return _qbInt32(value) & 0xFF;
     case 'INTEGER64':
-      return _qbBankersRound(value);
+      return _qbInteger64(value, 0, '+', false);
+    case 'UNSIGNED INTEGER64':
+      return _qbInteger64(value, 0, '+', true);
     default: {
       const numericValue = Number(value);
       return Number.isFinite(numericValue) ? numericValue : 0;
@@ -4020,12 +4177,58 @@ function _clng(value) {
   return _qbOverflowIfOutside(_qbBankersRound(value), -2147483648, 2147483647);
 }
 function _csng(value) {
-  const numeric = _qbNumber(value);
-  if (numeric !== 0 && Math.abs(numeric) > 3.402823466e38) {
+  const single = Math.fround(_qbNumber(value));
+  if (!Number.isFinite(single)) {
     throw _qbMakeRuntimeError(6, undefined, _currentSourceLine);
   }
-  // A SINGLE keeps 7 digits. Whole numbers stay exact, for 32-bit colours.
-  return Number.isInteger(numeric) ? numeric : Number(numeric.toPrecision(7));
+  return single;
+}
+
+/** Keeps the low bits of a whole number, as an assignment in QB64 does. */
+function _qbWrap(value, bits, isUnsigned) {
+  const rounded = _qbBankersRound(value);
+  const wrapped = BigInt[isUnsigned ? 'asUintN' : 'asIntN'](bits, BigInt(rounded));
+  return _qbPlainInteger(wrapped);
+}
+
+/** 64-bit integers are numbers while they fit, and BigInt beyond 2^53. */
+function _qbPlainInteger(value) {
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? number : value;
+}
+
+/** + - * of 64-bit integers. */
+function _qbInteger64(left, right, op, isUnsigned) {
+  const a = _qbBankersRound(left);
+  const b = _qbBankersRound(right);
+  if (typeof a === 'number' && typeof b === 'number') {
+    const result = op === '+' ? a + b : op === '-' ? a - b : a * b;
+    if (Number.isSafeInteger(result) && (result >= 0 || !isUnsigned)) return result;
+  }
+  const x = BigInt(a);
+  const y = BigInt(b);
+  return _qbWrap(op === '+' ? x + y : op === '-' ? x - y : x * y, 64, isUnsigned);
+}
+
+/** The low 32 bits of a product, which a JavaScript number may round away. */
+function _qbMul32(left, right) {
+  return Math.imul(_qbNumber(left), _qbNumber(right));
+}
+
+function _qbABS64(value) {
+  return value < 0 ? _qbPlainInteger(-BigInt(value)) : value;
+}
+
+function _qbSGN64(value) {
+  return value > 0 ? 1 : value < 0 ? -1 : 0;
+}
+
+function _qbShift(value, count) {
+  return _qbWrap(BigInt(_qbBankersRound(value)) << BigInt(_qbBankersRound(count)), 64, false);
+}
+
+function _qbShiftRight(value, count) {
+  return _qbWrap(BigInt.asUintN(64, BigInt(_qbBankersRound(value))) >> BigInt(_qbBankersRound(count)), 64, false);
 }
 function _cdbl(value) {
   return _qbNumber(value);
@@ -4058,23 +4261,19 @@ function _qbGe(left, right) {
   return _qbBooleanValue(_qbGt(left, right) !== 0 || _qbEq(left, right) !== 0);
 }
 function _qbNot(value) {
-  const operand = _qbBitwiseOperand(value);
-  return ~operand;
+  return _qbXor(value, -1);
 }
 function _qbAnd(left, right) {
-  const leftOperand = _qbBitwiseOperand(left);
-  const rightOperand = _qbBitwiseOperand(right);
-  return leftOperand & rightOperand;
+  const small = _qbBitwiseOperands(left, right);
+  return small ? small[0] & small[1] : _qbBitwise64(left, right, (a, b) => a & b);
 }
 function _qbOr(left, right) {
-  const leftOperand = _qbBitwiseOperand(left);
-  const rightOperand = _qbBitwiseOperand(right);
-  return leftOperand | rightOperand;
+  const small = _qbBitwiseOperands(left, right);
+  return small ? small[0] | small[1] : _qbBitwise64(left, right, (a, b) => a | b);
 }
 function _qbXor(left, right) {
-  const leftOperand = _qbBitwiseOperand(left);
-  const rightOperand = _qbBitwiseOperand(right);
-  return leftOperand ^ rightOperand;
+  const small = _qbBitwiseOperands(left, right);
+  return small ? small[0] ^ small[1] : _qbBitwise64(left, right, (a, b) => a ^ b);
 }
 // Values that a SUB or FUNCTION gave to its parameters, for the caller's
 // variables. The caller reads them as soon as the call returns.
@@ -4094,10 +4293,10 @@ function _qbLen(value, spec) {
   return _typedValueByteLength(spec) ?? 4;
 }
 // HEX$ and OCT$: a negative number shows the bits of its INTEGER or LONG.
-function _qbDigits(value, radix) {
+function _qbDigits(value, radix, bits) {
   let number = BigInt(_qbBankersRound(value));
   if (number < 0n) {
-    number += number >= -32768n ? 65536n : number >= -2147483648n ? 4294967296n : 1n << 64n;
+    number += number >= -32768n && bits !== 32 ? 65536n : number >= -2147483648n ? 4294967296n : 1n << 64n;
   }
   return number.toString(radix).toUpperCase();
 }
@@ -4155,15 +4354,22 @@ function _qbDiv(left, right) {
   return _qbNumber(left) / divisor;
 }
 function _qbIntDiv(left, right) {
-  return Math.trunc(_qbDiv(_qbBankersRound(left), _qbBankersRound(right)));
+  const dividend = _qbBankersRound(left);
+  const divisor = _qbBankersRound(right);
+  if (typeof dividend === 'bigint' && Number(divisor) !== 0) {
+    return _qbPlainInteger(dividend / BigInt(divisor));
+  }
+  return Math.trunc(_qbDiv(dividend, divisor));
 }
 function _qbMod(left, right) {
   const divisor = _qbBankersRound(right);
-  if (divisor === 0) {
+  if (Number(divisor) === 0) {
     throw _qbMakeRuntimeError(11, undefined, _currentSourceLine);
   }
   const dividend = _qbBankersRound(left);
-  return dividend % divisor;
+  return typeof dividend === typeof divisor
+    ? _qbPlainInteger(dividend % divisor)
+    : _qbPlainInteger(BigInt(dividend) % BigInt(divisor));
 }
 // Loops give the screen, the keyboard and the mouse a turn now and then.
 const _qbRunId = typeof _runtime !== 'undefined' ? _runtime.runId?.() : undefined;

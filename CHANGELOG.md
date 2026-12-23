@@ -4,6 +4,19 @@ All notable changes to "QBasic Nexus" extension will be documented in this file.
 
 ## [Unreleased]
 
+### 🐛 Bug Fixes
+
+- **Numbers print as in QB64**: a space on both sides, `.5` instead of `0.5`, 7 digits for SINGLE, 16 for DOUBLE, and `E+` / `D+` exponents. `STR$`, `WRITE`, `PRINT #` and `PRINT USING` with `^^^^` follow the same rules.
+- **SINGLE is a real SINGLE**: sums, comparisons and `FOR ... STEP .1` round as in QB64.
+- **Whole numbers wrap**: `INTEGER`, `LONG` and the other sizes keep their low bits instead of raising an overflow error. `CINT` and `CLNG` still raise it.
+- **`_INTEGER64` is exact** beyond 2^53, also in `*`, `\`, `MOD`, `AND`, `OR`, `XOR` and `_SHL`.
+- **`&HFFFF` is -1** and `&HFFFF&` is 65535.
+- **`_RGB32` gives a positive number**, and still equals the same colour in a `LONG`.
+- **`_MEM(variable)` is the variable itself**, not a copy. `_MEMGET(block, offset, type)`, `_MEMPUT ... AS type`, `_MEMFILL ... AS type` and `.SIZE` work.
+- **`LOF` counts CR LF** at the end of a line on Windows.
+- **`PUT #` of a variable first used in `FOR`** writes its bytes, not text.
+- **Lesson 5.4 can be completed**: its answer used the reserved name `pos`.
+
 ## [2.0.2] - 2026-12-23
 
 ### 📝 Documentation

@@ -403,7 +403,7 @@ test('PRINT USING routes through the shared formatter for console and file outpu
     throw new Error('Expected PRINT USING to route through _PRINTUSING');
   }
 
-  if (!code.includes("await _printFile(1, _PRINTUSING(\"##\", 9) + '\\n');")) {
+  if (!code.includes('await _printFile(1, _PRINTUSING("##", 9) + _FILE_NEWLINE);')) {
     throw new Error('Expected PRINT # USING to route through _PRINTUSING and file output');
   }
 });

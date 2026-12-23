@@ -8,4 +8,4 @@ finish:
 PRINT "x ="; x
 
 ' ---- expected output (checked by hand) ----
-' EXPECT: x =3
+' EXPECT: x = 3

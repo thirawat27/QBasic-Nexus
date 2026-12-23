@@ -17,8 +17,8 @@ SUB CountDown (start AS INTEGER)
 END SUB
 
 ' ---- expected output (checked by hand) ----
-' EXPECT: T-3
-' EXPECT: T-2
-' EXPECT: T-1
+' EXPECT: T- 3
+' EXPECT: T- 2
+' EXPECT: T- 1
 ' EXPECT: Liftoff
-' EXPECT: i =6
+' EXPECT: i = 6

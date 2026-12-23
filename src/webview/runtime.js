@@ -1098,6 +1098,9 @@
   // Maximum VFS buffer size to prevent memory issues
   const _MAX_VFS_BUFFER_SIZE = 10 * 1024 * 1024; // 10MB limit
 
+  // QB64 ends the lines of a file with CR LF on Windows, and LOF counts both.
+  const FILE_NEWLINE = /^Win/.test(globalThis.navigator?.platform || '') ? '\r\n' : '\n';
+
   async function vfsPrint(filenum, text) {
     const fh = fileHandles[filenum];
     if (fh) {
@@ -1317,7 +1320,7 @@
         }
         return String(value);
       })
-      .join(',') + '\n';
+      .join(',') + FILE_NEWLINE;
     await vfsPrint(filenum, encoded);
   }
 
@@ -2444,7 +2447,7 @@
         digits = _usingDigits(Math.abs(number) / 10 ** power, decimals);
       }
       exponent =
-        'E' + (power < 0 ? '-' : '+') + String(Math.abs(power)).padStart(field.exponent, '0');
+        (value?.exponentLetter || 'E') + (power < 0 ? '-' : '+') + String(Math.abs(power)).padStart(field.exponent, '0');
     } else {
       digits = _usingDigits(Math.abs(number), decimals);
     }
@@ -2513,7 +2516,7 @@
     const fh = fileHandles[fileNum];
     if (!fh) throw new Error('File not open (#' + fileNum + ')');
     assertFileWritable(fh);
-    fh.content += line + '\n';
+    fh.content += line + FILE_NEWLINE;
     setVfsFile(fh.filename, fh.content);
     fh.position = fh.content.length;
   }
@@ -4079,6 +4082,7 @@
 
     // NEW: WRITE # helpers
     writeQuoted: _writeQuoted,
+    fileNewline: FILE_NEWLINE,
     writeFileLine: _writeFileLine,
 
     // NEW: Memory operations
@@ -4964,7 +4968,7 @@
   function _rgb32(r, g, b, a) {
     if (a === undefined) a = 255;
     return (
-      ((a & 0xff) << 24) | ((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff)
+      (((a & 0xff) << 24) | ((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff)) >>> 0
     );
   }
 

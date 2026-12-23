@@ -10,6 +10,6 @@
 1020 RETURN
 
 ' ---- expected output (checked by hand) ----
-' EXPECT: 3squared =9
-' EXPECT: 5squared =25
+' EXPECT:  3 squared = 9
+' EXPECT:  5 squared = 25
 ' EXPECT: Back in main

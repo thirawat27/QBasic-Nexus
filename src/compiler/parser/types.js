@@ -76,6 +76,10 @@ _parseConst() {
       this._consumeOp('=');
       const val = this._parseExpr();
       this._addConst(id.value);
+      const type = /[^A-Za-z0-9_]$/.test(id.value)
+        ? this._typeOfMetadata(this._defaultMetadataForName(id.value))
+        : this.exprType;
+      this.constTypes.set(this._resolveStorageName(id.value), type && { ...type, isConst: true });
       this._emitDeclaration(`var ${this._resolveStorageName(id.value)} = ${val};`);
     } while (this._matchPunc(','));
   },
@@ -356,7 +360,10 @@ _parseDeclaredTypeSpec(name) {
     if (!this._matchKw('AS')) {
       return this._defaultTypeSpec(name);
     }
+    return this._parseTypeSpec(name);
+  },
 
+_parseTypeSpec(name) {
     if (!(this._check(TokenType.KEYWORD) || this._check(TokenType.IDENTIFIER))) {
       return this._defaultTypeSpec(name);
     }

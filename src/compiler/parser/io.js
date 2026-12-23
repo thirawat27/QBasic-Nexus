@@ -2,6 +2,12 @@
 'use strict';
 const { TokenType } = require('../constants');
 module.exports = {
+/** One value of PRINT: a number becomes text here, with its spaces. */
+_parsePrintItem() {
+    const value = this._parseExpr();
+    return this._numberText(value, this.exprType, '_qbItem');
+  },
+
 _parsePrint() {
     if (this._checkKw('USING')) {
       this._advance();
@@ -19,7 +25,7 @@ _parsePrint() {
 
       // Collect all args into a string
       while (!this._isStmtEnd()) {
-        items.push(this._parseExpr());
+        items.push(this._parsePrintItem());
         if (!this._isStmtEnd() && !this._matchPunc(',')) {
           if (this._matchPunc(';')) {
             // Suppress newline? handled by emit?
@@ -31,7 +37,7 @@ _parsePrint() {
       }
       // Append newline by default unless silenced?
       // Simplified: always append newline for now
-      this._emit(`await _printFile(${filenum}, _printItems(${items.join(', ')}) + '\\n');`);
+      this._emit(`await _printFile(${filenum}, _printItems(${items.join(', ')}) + _FILE_NEWLINE);`);
       return;
     }
 
@@ -46,7 +52,7 @@ _parsePrint() {
       } else if (this._matchPunc(',')) {
         parts.push('"\\x01Z\\x01"');
       } else {
-        parts.push(this._parseExpr());
+        parts.push(this._parsePrintItem());
       }
     }
 
@@ -450,7 +456,11 @@ _parseGetFile() {
       `${target.targetExpr} = ${assignmentValue};`,
     );
 
-    if (!target.isStringLike && target.metadata?.kind !== 'type') {
+    if (
+      !target.isStringLike &&
+      target.metadata?.kind !== 'type' &&
+      !/INTEGER64$/.test(target.metadata?.typeName || '')
+    ) {
       this._emit(
         `if (isNaN(Number(${target.targetExpr}))) ${target.targetExpr} = 0; else ${target.targetExpr} = Number(${target.targetExpr});`,
       );
@@ -502,6 +512,11 @@ _parseFileVariableTarget() {
     });
   },
 
+_parseUsingItem() {
+    const value = this._parseExpr();
+    return this._usingValue(value, this.exprType);
+  },
+
 _parsePrintUsing() {
     // PRINT USING format$; expr [; expr ...] [;]
     const format = this._parseExpr();
@@ -514,7 +529,7 @@ _parsePrintUsing() {
       if (this._matchPunc(';')) {
         if (this._isStmtEnd()) addNewline = false;
       } else if (!this._matchPunc(',')) {
-        parts.push(this._parseExpr());
+        parts.push(this._parseUsingItem());
       }
     }
     const argsStr = parts.length > 0 ? `, ${parts.join(', ')}` : '';
@@ -533,11 +548,11 @@ _parsePrintUsing() {
     const parts = [];
     while (!this._isStmtEnd()) {
       if (!this._matchPunc(';') && !this._matchPunc(',')) {
-        parts.push(this._parseExpr());
+        parts.push(this._parseUsingItem());
       }
     }
     const argsStr = parts.length > 0 ? `, ${parts.join(', ')}` : '';
-    this._emit(`await _printFile(${filenum}, _PRINTUSING(${format}${argsStr}) + '\\n');`);
+    this._emit(`await _printFile(${filenum}, _PRINTUSING(${format}${argsStr}) + _FILE_NEWLINE);`);
   },
 
 _parseInputDollar() {

@@ -37,12 +37,12 @@ FUNCTION Factorial& (n AS INTEGER)
 END FUNCTION
 
 ' ---- expected output (checked by hand) ----
-' EXPECT: 1! =1
-' EXPECT: 2! =2
-' EXPECT: 3! =6
-' EXPECT: 4! =24
-' EXPECT: 5! =120
-' EXPECT: 95-> A
-' EXPECT: 72-> B
-' EXPECT: 40-> F
-' EXPECT: Loop ran3times
+' EXPECT:  1 ! = 1
+' EXPECT:  2 ! = 2
+' EXPECT:  3 ! = 6
+' EXPECT:  4 ! = 24
+' EXPECT:  5 ! = 120
+' EXPECT:  95 -> A
+' EXPECT:  72 -> B
+' EXPECT:  40 -> F
+' EXPECT: Loop ran 3 times

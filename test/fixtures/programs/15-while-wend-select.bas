@@ -26,4 +26,4 @@ PRINT "First square over 20:"; k
 ' EXPECT: kiwi
 ' EXPECT: (stop word)
 ' EXPECT: plum is a fruit with a stone or core
-' EXPECT: First square over 20:5
+' EXPECT: First square over 20: 5

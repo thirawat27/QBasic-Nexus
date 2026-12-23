@@ -16,15 +16,15 @@ END SUB
 
 ' EXPECT: a
 ' EXPECT: b
-' EXPECT: 1
-' EXPECT: 2
+' EXPECT:  1
+' EXPECT:  2
 ' EXPECT: x
 ' EXPECT: yes
 ' EXPECT: both
 ' EXPECT: no
 ' EXPECT: neither
-' EXPECT: 3
-' EXPECT: -5hello world|quoted, comma
+' EXPECT:  3
+' EXPECT: -5 hello world|quoted, comma
 ' EXPECT: loop
 ' EXPECT: loop
 ' EXPECT: loop

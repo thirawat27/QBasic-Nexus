@@ -380,7 +380,7 @@ class TrampolineBuilder {
         this._pushState({
           id: incrementState,
           kind: 'raw',
-          code: [`${statement.storageName || statement.variable} += ${statement.step};`],
+          code: [`${statement.increment};`],
           line: statement.line,
           nextState: conditionState,
           errorResumeState: nextState,
@@ -901,18 +901,27 @@ module.exports = {
     this._consumeOp('=');
     const prelude = [];
     const startCapture = this.output.length;
-    const start = this._parseExpr();
+    if (!this._getVarMetadata(name)) this._setVarMetadata(name, this._defaultMetadataForName(name));
+    const variableMetadata = this._getVarMetadata(name);
+    const variableType = this._typeOfMetadata(variableMetadata)?.name;
+    const isSingle = variableType === 'f32';
+    // A SINGLE loop variable, its limit and its step are rounded to SINGLE.
+    const round = (value) => {
+      if (!isSingle || /^\(?-?\d{1,7}\)?$/.test(value)) return value;
+      return `Math.fround(${value})`;
+    };
+    const start = round(this._parseExpr());
     appendNodes(prelude, this._consumeCapturedRawNodes(startCapture));
 
     this._consumeKw('TO');
     const endCapture = this.output.length;
-    const end = this._parseExpr();
+    const end = round(this._parseExpr());
     appendNodes(prelude, this._consumeCapturedRawNodes(endCapture));
 
     let step = '1';
     if (this._matchKw('STEP')) {
       const stepCapture = this.output.length;
-      step = this._parseExpr();
+      step = round(this._parseExpr());
       appendNodes(prelude, this._consumeCapturedRawNodes(stepCapture));
     }
 
@@ -976,6 +985,12 @@ module.exports = {
         line: location.line,
         variable: name,
         storageName,
+        increment:
+          isSingle && !/^\(?-?\d{1,7}\)?$/.test(stepCode)
+            ? `${storageName} = Math.fround(${storageName} + ${stepCode})`
+            : /^[iu]64$/.test(variableType)
+              ? `${storageName} = _qbInteger64(${storageName}, ${stepCode}, "+", ${variableType === 'u64'})`
+              : `${storageName} += ${stepCode}`,
         isDeclared: this.inDefFn,
         start: startCode,
         end: endCode,
@@ -1052,6 +1067,7 @@ module.exports = {
     const prelude = [];
     const exprStart = this.output.length;
     const selectorExpression = this._parseExpr();
+    const selectorType = this.exprType;
     appendNodes(prelude, this._consumeCapturedRawNodes(exprStart));
 
     const selectorVar = `_select_${((this._astTempId = (this._astTempId || 0) + 1))}`;
@@ -1093,7 +1109,7 @@ module.exports = {
       const conditions = [];
       do {
         const clauseStart = this.output.length;
-        conditions.push(this._parseAstSelectCaseCondition(selectorVar));
+        conditions.push(this._parseAstSelectCaseCondition(selectorVar, selectorType));
         appendNodes(prelude, this._consumeCapturedRawNodes(clauseStart));
       } while (this._matchPunc(','));
 
@@ -1129,7 +1145,7 @@ module.exports = {
     ];
   },
 
-  _parseAstSelectCaseCondition(selectorVar) {
+  _parseAstSelectCaseCondition(selectorVar, selectorType) {
     if (this._matchKw('IS')) {
       const operatorToken = this._peek();
       const operator = operatorToken?.value;
@@ -1143,16 +1159,17 @@ module.exports = {
 
       this._advance();
       const right = this._parseExpr();
-      return this._buildComparisonExpression(selectorVar, operator, right);
+      return this._buildComparisonExpression(selectorVar, operator, right, selectorType, this.exprType);
     }
 
     const rangeStart = this._parseExpr();
+    const startType = this.exprType;
     if (this._matchKw('TO')) {
       const rangeEnd = this._parseExpr();
-      return this._buildRangeCondition(selectorVar, rangeStart, rangeEnd);
+      return this._buildRangeCondition(selectorVar, rangeStart, rangeEnd, selectorType, startType, this.exprType);
     }
 
-    return this._buildComparisonExpression(selectorVar, '=', rangeStart);
+    return this._buildComparisonExpression(selectorVar, '=', rangeStart, selectorType, startType);
   },
 
   _parseAstDo(context = {}) {
@@ -2204,7 +2221,7 @@ module.exports = {
 
         case 'For':
           this._emitTracked(
-            `for (${statement.isDeclared ? '' : 'var '}${statement.storageName || statement.variable} = ${statement.start}; (${statement.step} >= 0) ? ${statement.storageName || statement.variable} <= ${statement.end} : ${statement.storageName || statement.variable} >= ${statement.end}; ${statement.storageName || statement.variable} += ${statement.step}) {`,
+            `for (${statement.isDeclared ? '' : 'var '}${statement.storageName || statement.variable} = ${statement.start}; (${statement.step} >= 0) ? ${statement.storageName || statement.variable} <= ${statement.end} : ${statement.storageName || statement.variable} >= ${statement.end}; ${statement.increment}) {`,
             statement.line,
           );
           this.indent++;

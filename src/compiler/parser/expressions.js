@@ -1,6 +1,8 @@
 // Auto-extracted Mixin
 'use strict';
 const { TokenType, BUILTIN_FUNCS } = require('../constants');
+const NUMBER_CODE = /^-?[\d.]+(?:e[+-]?\d+)?$/i;
+
 module.exports = {
 _parseCall({ implicit = false } = {}) {
     const id = this._consume(TokenType.IDENTIFIER);
@@ -109,7 +111,7 @@ _parseExpr() {
   _parseImp() {
     let left = this._parseEqv();
     while (this._matchKw('IMP')) {
-      left = `_qbImp(${left}, ${this._parseEqv()})`;
+      left = this._parseBitwise(left, '_qbImp', '_parseEqv');
     }
     return left;
   },
@@ -117,7 +119,7 @@ _parseExpr() {
   _parseEqv() {
     let left = this._parseXor();
     while (this._matchKw('EQV')) {
-      left = `_qbEqv(${left}, ${this._parseXor()})`;
+      left = this._parseBitwise(left, '_qbEqv', '_parseXor');
     }
     return left;
   },
@@ -125,7 +127,7 @@ _parseExpr() {
   _parseXor() {
     let left = this._parseOr();
     while (this._matchKw('XOR')) {
-      left = `_qbXor(${left}, ${this._parseOr()})`;
+      left = this._parseBitwise(left, '_qbXor', '_parseOr');
     }
     return left;
   },
@@ -133,7 +135,7 @@ _parseExpr() {
 _parseOr() {
     let left = this._parseAnd();
     while (this._matchKw('OR')) {
-      left = `_qbOr(${left}, ${this._parseAnd()})`;
+      left = this._parseBitwise(left, '_qbOr', '_parseAnd');
     }
     return left;
   },
@@ -141,31 +143,43 @@ _parseOr() {
 _parseAnd() {
     let left = this._parseNot();
     while (this._matchKw('AND')) {
-      left = `_qbAnd(${left}, ${this._parseNot()})`;
+      left = this._parseBitwise(left, '_qbAnd', '_parseNot');
     }
     return left;
   },
 
   /** NOT covers a whole comparison: `NOT a = b` is `NOT (a = b)`. */
   _parseNot() {
-    return this._matchKw('NOT') ? `_qbNot(${this._parseNot()})` : this._parseCompare();
+    return this._matchKw('NOT') ? this._buildNot(this._parseNot()) : this._parseCompare();
+  },
+
+  _parseBitwise(left, helper, parseRight) {
+    const leftType = this.exprType;
+    const right = this[parseRight]();
+    const type = this._binaryType(leftType, this.exprType, 'bits');
+    this.exprType = type;
+    return this._wrapResult(`${helper}(${left}, ${right})`, type, 'bits', left, right);
+  },
+
+  _buildNot(operand) {
+    const type = this._binaryType(this.exprType, this.exprType, 'bits');
+    this.exprType = type;
+    return this._wrapResult(`_qbNot(${operand})`, type, 'bits', operand, operand);
   },
 
 _parseCompare() {
     let left = this._parseAdd();
-    while (true) {
-      if (this._matchOp('=')) left = this._buildComparisonExpression(left, '=', this._parseAdd());
-      else if (this._matchOp('<>')) left = this._buildComparisonExpression(left, '<>', this._parseAdd());
-      else if (this._matchOp('<=')) left = this._buildComparisonExpression(left, '<=', this._parseAdd());
-      else if (this._matchOp('>=')) left = this._buildComparisonExpression(left, '>=', this._parseAdd());
-      else if (this._matchOp('<')) left = this._buildComparisonExpression(left, '<', this._parseAdd());
-      else if (this._matchOp('>')) left = this._buildComparisonExpression(left, '>', this._parseAdd());
-      else break;
+    let operator;
+    while ((operator = ['=', '<>', '<=', '>=', '<', '>'].find((op) => this._matchOp(op)))) {
+      const leftType = this.exprType;
+      const right = this._parseAdd();
+      left = this._buildComparisonExpression(left, operator, right, leftType, this.exprType);
+      this.exprType = this._numberType('i32');
     }
     return left;
   },
 
-  _buildComparisonExpression(left, operator, right) {
+  _buildComparisonExpression(left, operator, right, leftType = null, rightType = null) {
     const helperByOperator = {
       '=': '_qbEq',
       '<>': '_qbNe',
@@ -176,17 +190,38 @@ _parseCompare() {
     };
 
     const helper = helperByOperator[operator] || '_qbEq';
-    return `${helper}(${left}, ${right})`;
+    return `${helper}(${this._comparisonOperands(left, right, leftType, rightType).join(', ')})`;
   },
 
-  _buildRangeCondition(target, lower, upper) {
-    return `_qbAnd(${this._buildComparisonExpression(target, '>=', lower)}, ${this._buildComparisonExpression(target, '<=', upper)})`;
+  _buildRangeCondition(target, lower, upper, targetType, lowerType, upperType) {
+    return `_qbAnd(${this._buildComparisonExpression(target, '>=', lower, targetType, lowerType)}, ${this._buildComparisonExpression(target, '<=', upper, targetType, upperType)})`;
   },
 
   _buildConditionTest(expression) {
     return `_qbCond(${expression})`;
   },
 
+
+  /** Parses the right side of `op` and joins it to `left`. */
+  _parseBinary(left, op, parseRight) {
+    const leftType = this.exprType;
+    const right = this[parseRight]();
+    const type = this._binaryType(leftType, this.exprType, op);
+    this.exprType = type;
+    const code = this._optimizeBinOp(left, right, op);
+    if (!NUMBER_CODE.test(code)) return this._wrapResult(code, type, op, left, right);
+
+    // A number worked out here still wraps, as `2147483647 + 1` does.
+    const isLong = type?.name === 'i32' || type?.name === 'u32';
+    if (isLong && !(Math.abs(Number(code)) <= 2147483647)) {
+      const wrapped = Number(BigInt.asIntN(32, BigInt(left) * (op === '*' ? BigInt(right) : 1n) +
+        (op === '+' ? BigInt(right) : op === '-' ? -BigInt(right) : 0n)));
+      return String(type.name === 'u32' ? wrapped >>> 0 : wrapped);
+    }
+    return type?.name.endsWith('64') && type.name !== 'f64' && !Number.isSafeInteger(Number(code))
+      ? this._wrapResult(code, type, op, left, right)
+      : code;
+  },
 
   _optimizeBinOp(left, right, op) {
     if (typeof left === 'string' && left.startsWith('"') && op === '+') {
@@ -239,8 +274,8 @@ _parseCompare() {
 _parseAdd() {
     let left = this._parseMod();
     while (true) {
-      if (this._matchOp('+')) left = this._optimizeBinOp(left, this._parseMod(), '+');
-      else if (this._matchOp('-')) left = this._optimizeBinOp(left, this._parseMod(), '-');
+      if (this._matchOp('+')) left = this._parseBinary(left, '+', '_parseMod');
+      else if (this._matchOp('-')) left = this._parseBinary(left, '-', '_parseMod');
       else break;
     }
     return left;
@@ -249,47 +284,67 @@ _parseAdd() {
   // From weak to strong: MOD, \, then * and /, the sign, and ^.
   _parseMod() {
     let left = this._parseIntDiv();
-    while (this._matchKw('MOD')) left = this._optimizeBinOp(left, this._parseIntDiv(), 'MOD');
+    while (this._matchKw('MOD')) left = this._parseBinary(left, 'MOD', '_parseIntDiv');
     return left;
   },
 
   _parseIntDiv() {
     let left = this._parseMul();
-    while (this._matchOp('\\')) left = this._optimizeBinOp(left, this._parseMul(), '\\');
+    while (this._matchOp('\\')) left = this._parseBinary(left, '\\', '_parseMul');
     return left;
   },
 
 _parseMul() {
     let left = this._parseUnary();
     while (true) {
-      if (this._matchOp('*')) left = this._optimizeBinOp(left, this._parseUnary(), '*');
-      else if (this._matchOp('/')) left = this._optimizeBinOp(left, this._parseUnary(), '/');
+      if (this._matchOp('*')) left = this._parseBinary(left, '*', '_parseUnary');
+      else if (this._matchOp('/')) left = this._parseBinary(left, '/', '_parseUnary');
       else break;
     }
     return left;
   },
 
+_parseNegative(parseOperand) {
+    const operand = this[parseOperand]();
+    const type = this.exprType;
+    if (!type?.isConst && (type?.name === 'i16' || type?.name === 'i8')) this.exprType = this._numberType('i32');
+    return this._negate(operand, type);
+  },
+
 _parseUnary() {
-    if (this._matchOp('-')) return `(-${this._parseUnary()})`;
+    if (this._matchOp('-')) return this._parseNegative('_parseUnary');
     if (this._matchOp('+')) return this._parseUnary();
-    if (this._matchKw('NOT')) return `_qbNot(${this._parseCompare()})`;
+    if (this._matchKw('NOT')) return this._buildNot(this._parseCompare());
     return this._parsePower();
   },
 
   _parsePower() {
     let left = this._parsePrimary();
-    while (this._matchOp('^')) left = this._optimizeBinOp(left, this._parseExponent(), '^');
+    while (this._matchOp('^')) left = this._parseBinary(left, '^', '_parseExponent');
     return left;
   },
 
   /** `2 ^ -1`: a sign may follow the operator. */
   _parseExponent() {
-    if (this._matchOp('-')) return `(-${this._parseExponent()})`;
+    if (this._matchOp('-')) return this._parseNegative('_parseExponent');
     if (this._matchOp('+')) return this._parseExponent();
     return this._parsePrimary();
   },
 
 _parsePrimary() {
+    const start = this.pos;
+    this.argumentTypes = null;
+    this.exprType = null;
+    const code = this._parsePrimaryCode();
+    const type = this.tokens[start]?.type;
+    if (type === TokenType.STRING) this.exprType = this._numberType('str');
+    else if (type === TokenType.IDENTIFIER || type === TokenType.KEYWORD) {
+      this.exprType = this._typeOfPrimary(start, this.argumentTypes);
+    }
+    return code;
+  },
+
+_parsePrimaryCode() {
   const tok = this._peek();
   if (!tok) return '0';
   
@@ -300,8 +355,7 @@ _parsePrimary() {
   
   if (this._check(TokenType.NUMBER)) {
     // `1#`, `5&` and `1.5D+3` as JavaScript writes them.
-    const number = this._advance().value.replace(/[~%&!#]+$/, '').replace(/d/i, 'e');
-    return String(Number(number));
+    return this._parseNumberLiteral(this._advance().value);
   }
   if (this._check(TokenType.STRING)) {
     const s = this._advance()
@@ -362,17 +416,24 @@ _parsePrimary() {
         this._matchPunc(')');
         return spec ? `_qbLen(${value}, ${spec})` : `${fnName}(${value})`;
       }
+      if (upper === '_MEMGET' && !this.functionNames.has(name)) return this._parseMemGetValue();
       if (!builtin) {
         const args = this._parseCallArguments(name);
         this._matchPunc(')');
         return `(await ${this._buildCall(callableName, args)})`;
       }
-      const args = this._parseArgs();
+      if (upper === '_MEM') {
+        const memory = this._parseMemArgument();
+        if (memory) return memory;
+      }
+      const { values, types } = this._parseArgs();
+      const args = values.join(', ');
       this._matchPunc(')');
+      this.argumentTypes = types;
       if (upper === 'INPUT$' && this.target === 'web' && !args.includes(',')) {
         return `(await _inputKeys(${args}))`;
       }
-      return `${fnName}(${args})`;
+      return this._wrapBuiltinCall(upper, fnName, values, types);
     }
 
     // Check for member access: p1.Name
@@ -394,7 +455,9 @@ _parsePrimary() {
           suffix += this._memberAccessFragment(this._advance().value);
         }
       }
-      return `${storageName}${suffix}`;
+      return this._getVarMetadata(name)?.typeName === '_MEM'
+        ? `${storageName}${suffix.toUpperCase()}`
+        : `${storageName}${suffix}`;
     }
 
     // FUNCTION and DEF FN without parameters: `x = Total`.
@@ -445,13 +508,15 @@ _parsePrimary() {
   },
 
 _parseArgs() {
-  const args = [];
+  const values = [];
+  const types = [];
   if (!this._check(TokenType.PUNCTUATION) || this._peek()?.value !== ')') {
     do {
       this._matchPunc('#'); // INPUT$(1, #1)
-      args.push(this._parseExpr());
+      values.push(this._parseExpr());
+      types.push(this.exprType);
     } while (this._matchPunc(','));
   }
-  return args.join(', ');
+  return { values, types };
 }
 };

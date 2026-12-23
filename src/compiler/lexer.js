@@ -52,6 +52,16 @@ const DATA_ITEM_RE = /([ \t]*)("[^"\n]*"?|[^,:'\r\n]*?)[ \t]*(?=[,:'\r\n]|$|(?<=
 const DATA_NUMBER_RE =
   /^(?:&([HOB])([0-9A-F]+)|([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[ED]([+-]?\d+))?)(?:[~%&!#]*)$/i;
 
+/** `&HFFFF` fills an INTEGER and is -1, as `&HFFFFFFFF` is in a LONG. */
+function signedByLength(digits, radix, raw) {
+  const number = BigInt({ 16: '0x', 8: '0o', 2: '0b' }[radix] + digits);
+  const suffix = /[~%&]+$/.exec(raw)?.[0];
+  if (suffix?.startsWith('~')) return String(number);
+  const smallest = { '%%': 8n, '&': 32n, '&&': 64n }[suffix] || 16n;
+  const size = [8n, 16n, 32n, 64n].find((bits) => bits >= smallest && number < 1n << bits);
+  return String(size ? BigInt.asIntN(Number(size), number) : number);
+}
+
 /** The value of a DATA_NUMBER_RE match, as JavaScript writes it. */
 function dataNumber(match) {
   const [, base, digits, mantissa, exponent] = match;
@@ -276,7 +286,7 @@ class Lexer {
           // Convert &Hxx, &Oxx and &Bxx → decimal string
           type = TokenType.NUMBER;
           const radix = { H: 16, O: 8, B: 2 }[raw[1].toUpperCase()];
-          value = String(parseInt(raw.slice(2), radix) || 0);
+          value = signedByLength(raw.slice(2).replace(/[~%&]+$/, ''), radix, raw);
           break;
         }
 

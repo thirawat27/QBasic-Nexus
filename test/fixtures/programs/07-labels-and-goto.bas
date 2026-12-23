@@ -8,4 +8,4 @@ IF n <= 5 THEN GOTO again
 PRINT "Sum 1..5 ="; total
 
 ' ---- expected output (checked by hand) ----
-' EXPECT: Sum 1..5 =15
+' EXPECT: Sum 1..5 = 15

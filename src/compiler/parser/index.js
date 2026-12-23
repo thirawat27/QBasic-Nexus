@@ -74,6 +74,7 @@ mixin(
   require('./core'),
   require('./ast'),
   require('./expressions'),
+  require('./numbers'),
   require('./io'),
   require('./graphics'),
   require('./system'),

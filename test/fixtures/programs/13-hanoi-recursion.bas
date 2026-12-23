@@ -11,4 +11,4 @@ SUB Hanoi (n AS INTEGER, from$, to$, via$)
 END SUB
 
 ' ---- expected output (checked by hand) ----
-' EXPECT: Moves:7
+' EXPECT: Moves: 7

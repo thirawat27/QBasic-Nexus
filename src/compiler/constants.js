@@ -205,8 +205,8 @@ const BUILTIN_FUNCS = Object.freeze({
     'ASC': '(s => s.charCodeAt(0) || 0)',
     'CHR$': 'String.fromCharCode',
     'VAL': '_val',
-    'STR$': '(n => n >= 0 ? " " + String(n) : String(n))',
-    'HEX$': '(n => _qbDigits(n, 16))',
+    'STR$': '_qbStr',
+    'HEX$': '((n, bits) => _qbDigits(n, 16, bits))',
     'OCT$': '(n => _qbDigits(n, 8))',
     
     'LEFT$': '((s, n) => String(s).slice(0, Math.max(0, n)))',
@@ -274,8 +274,8 @@ const BUILTIN_FUNCS = Object.freeze({
     '_SETBIT': '((value, bit) => value | (1 << bit))',
     '_RESETBIT': '((value, bit) => value & ~(1 << bit))',
     '_TOGGLEBIT': '((value, bit) => value ^ (1 << bit))',
-    '_SHL': '((value, shift) => value << shift)',
-    '_SHR': '((value, shift) => value >>> shift)',
+    '_SHL': '_qbShift',
+    '_SHR': '_qbShiftRight',
     '_STRCMP': '((left, right) => String(left) === String(right) ? 0 : (String(left) < String(right) ? -1 : 1))',
     '_STRICMP': '((left, right) => { const l = String(left).toLowerCase(); const r = String(right).toLowerCase(); return l === r ? 0 : (l < r ? -1 : 1); })',
     '_KEYTOSTR$': '((code) => { const n = Math.trunc(Number(code) || 0); if (n >= 32 && n <= 126) return String.fromCharCode(n); const named = {8:"BACKSPACE",9:"TAB",13:"ENTER",27:"ESC",32:"SPACE"}; return named[n] || ""; })',
@@ -325,11 +325,11 @@ const BUILTIN_FUNCS = Object.freeze({
     '_BIN$': '(n => Math.abs(Math.floor(n)).toString(2))',
     
     // ========== Color Functions (QB64) ==========
-    '_RGB': '((r, g, b) => (255 << 24) | (r << 16) | (g << 8) | b)',
-    '_RGBA': '((r, g, b, a) => (a << 24) | (r << 16) | (g << 8) | b)',
+    '_RGB': '((r, g, b) => ((255 << 24) | (r << 16) | (g << 8) | b) >>> 0)',
+    '_RGBA': '((r, g, b, a) => ((a << 24) | (r << 16) | (g << 8) | b) >>> 0)',
     // _RGB32(grey), _RGB32(grey, alpha), _RGB32(r, g, b) or _RGB32(r, g, b, alpha)
-    '_RGB32': '((r, g, b, a) => { if (b === undefined) { a = g; g = b = r; } return ((a === undefined ? 255 : a) << 24) | (r << 16) | (g << 8) | b; })',
-    '_RGBA32': '((r, g, b, a) => (a << 24) | (r << 16) | (g << 8) | b)',
+    '_RGB32': '((r, g, b, a) => { if (b === undefined) { a = g; g = b = r; } return (((a === undefined ? 255 : a) << 24) | (r << 16) | (g << 8) | b) >>> 0; })',
+    '_RGBA32': '((r, g, b, a) => ((a << 24) | (r << 16) | (g << 8) | b) >>> 0)',
     '_RED': '(c => (c >> 16) & 0xFF)',
     '_GREEN': '(c => (c >> 8) & 0xFF)',
     '_BLUE': '(c => c & 0xFF)',

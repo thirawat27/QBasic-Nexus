@@ -981,10 +981,16 @@ _parseLprint() {
       } else if (this._matchPunc(',')) {
         parts.push('"\\t"');
       } else {
-        parts.push(this._parseExpr());
+        parts.push(this._parsePrintItem());
       }
     }
     this._emit(`console.log(_printItems(${parts.join(', ')})); // LPRINT`);
+  },
+
+_writeItem(value) {
+    return this._isNumberType(this.exprType)
+      ? this._numberText(value, this.exprType, '_qbBare')
+      : `_writeQuoted(${value})`;
   },
 
 _parseWrite() {
@@ -997,7 +1003,7 @@ _parseWrite() {
       while (!this._isStmtEnd()) {
         const expr = this._parseExpr();
         // Wrap strings in quotes, numbers bare — matches QB64 WRITE # format
-        parts.push(`_writeQuoted(${expr})`);
+        parts.push(this._writeItem(expr));
         this._matchPunc(',');
       }
       const joined = parts.length > 0 ? `[${parts.join(', ')}].join(',')` : '""';
@@ -1006,7 +1012,7 @@ _parseWrite() {
       const parts = [];
       while (!this._isStmtEnd()) {
         const expr = this._parseExpr();
-        parts.push(`_writeQuoted(${expr})`);
+        parts.push(this._writeItem(expr));
         this._matchPunc(',');
       }
       const line = parts.length > 0 ? `[${parts.join(', ')}].join(',')` : '""';
@@ -1233,14 +1239,42 @@ _parseMemPut() {
     this._matchPunc(',');
     const off = this._parseExpr();
     this._matchPunc(',');
-    const source = this._parseValueReference({
-      contextLabel: '_MEMPUT source',
-    });
+    const start = this.pos;
+    const source = this._check(TokenType.IDENTIFIER)
+      ? this._parseValueReference({ contextLabel: '_MEMPUT source' })
+      : null;
+    if (!source || !this._isStmtEnd()) {
+      this.pos = start;
+      const value = this._parseExpr();
+      this._emit(`_memput(${mem}, ${off}, ${value}, ${this._parseAsTypeLiteral()});`);
+      return;
+    }
     const spec =
       typeof this._metadataToRuntimeLiteral === 'function' && source?.metadata
         ? this._metadataToRuntimeLiteral(source.metadata)
         : 'undefined';
     this._emit(`_memput(${mem}, ${off}, ${source.expr}, ${spec});`);
+  },
+
+/** `AS LONG` after a value, or the type that the value has by itself. */
+_parseAsTypeLiteral() {
+    const type = this.exprType;
+    if (this._matchKw('AS')) return this._typeSpecToRuntimeLiteral(this._parseTypeSpec(''));
+    if (!type || type.name === 'str') return '{ kind: "string" }';
+    const typeName = { i16: 'INTEGER', i32: 'LONG', i64: '_INTEGER64', f32: 'SINGLE' }[type.name] || 'DOUBLE';
+    return `{ kind: "scalar", typeName: "${typeName}" }`;
+  },
+
+/** `_MEMGET(block, offset, type)` */
+_parseMemGetValue() {
+    const mem = this._parseExpr();
+    this._matchPunc(',');
+    const off = this._parseExpr();
+    this._matchPunc(',');
+    const spec = this._parseTypeSpec('');
+    this._matchPunc(')');
+    this.memGetType = this._typeOfMetadata(this._getTypeMetadata(spec));
+    return `_memget(${mem}, ${off}, ${this._typeSpecToRuntimeLiteral(spec)})`;
   },
 
 _parseMemCopy() {
@@ -1266,7 +1300,8 @@ _parseMemFill() {
     const bytes = this._parseExpr();
     this._matchPunc(',');
     const val = this._parseExpr();
-    this._emit(`_memfill(${mem}, ${off}, ${bytes}, ${val});`);
+    const spec = this._checkKw('AS') ? `, ${this._parseAsTypeLiteral()}` : '';
+    this._emit(`_memfill(${mem}, ${off}, ${bytes}, ${val}${spec});`);
   },
 
 _parseClipboard() {

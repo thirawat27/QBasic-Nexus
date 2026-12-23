@@ -19,10 +19,10 @@ PRINT ASC("a")
 ' EXPECT: asic
 ' EXPECT: QBASIC NEXUS
 ' EXPECT: qbasic nexus
-' EXPECT: 12
-' EXPECT: 8
+' EXPECT:  12
+' EXPECT:  8
 ' EXPECT: padded
 ' EXPECT:  42!
-' EXPECT: 25
+' EXPECT:  25
 ' EXPECT: AB
-' EXPECT: 97
+' EXPECT:  97

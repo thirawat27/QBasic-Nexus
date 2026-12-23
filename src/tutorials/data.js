@@ -230,7 +230,7 @@ module.exports = [
     objective: "Find the position of 'b' in 'QBasic' and print it.",
     description:
       'INSTR(string, substring) returns the starting position (1-based index) of the substring.',
-    template: 'CLS\npos = INSTR("QBasic", "B")\nPRINT pos\n',
+    template: 'CLS\nplace = INSTR("QBasic", "B")\nPRINT place\n',
     matchRegex: /2/,
     hint: "The 'B' is the 2nd letter, so it prints 2.",
   },
@@ -270,7 +270,7 @@ module.exports = [
     description:
       'RND gives a decimal between 0 and 1. INT rounds down the result. RANDOMIZE TIMER seeds the generator.',
     template: 'CLS\nRANDOMIZE TIMER\nr = INT(RND * 10) + 1\nPRINT r\n',
-    matchRegex: /^[1-9]$|^10$/,
+    matchRegex: /^\s*(?:[1-9]|10)\s*$/,
     hint: 'Use INT(RND * 10) + 1 to get numbers 1-10.',
   },
   {
@@ -1306,7 +1306,7 @@ module.exports = [
     title: '31.3: String Replacement',
     objective: 'Replace "old" with "new" in a string.',
     description: 'Use INSTR to find substrings and MID$ to replace them.',
-    template: 'CLS\ns$ = "old text"\npos = INSTR(s$, "old")\nIF pos THEN\n    s$ = LEFT$(s$, pos - 1) + "new" + MID$(s$, pos + 3)\nEND IF\nPRINT s$\n',
+    template: 'CLS\ns$ = "old text"\nplace = INSTR(s$, "old")\nIF place THEN\n    s$ = LEFT$(s$, place - 1) + "new" + MID$(s$, place + 3)\nEND IF\nPRINT s$\n',
     matchRegex: /new text/i,
     hint: 'Find the position, then rebuild the string with the replacement.',
   },
@@ -1344,7 +1344,7 @@ module.exports = [
     objective: 'Calculate TAN(0) and ATN(1), print both.',
     description: 'TAN calculates tangent. ATN calculates arctangent (inverse tangent).',
     template: 'CLS\nPRINT TAN(0)\nPRINT ATN(1)\n',
-    matchRegex: /0\s*0\.78/,
+    matchRegex: /0\s*0?\.78/,
     hint: 'TAN(0) is 0. ATN(1) is π/4 or about 0.785.',
   },
   {

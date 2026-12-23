@@ -9,7 +9,7 @@
 90 GOTO 40
 
 ' ---- expected output (checked by hand) ----
-' EXPECT: 1is odd
-' EXPECT: 2is even
-' EXPECT: 3is odd
-' EXPECT: 4is even
+' EXPECT:  1 is odd
+' EXPECT:  2 is even
+' EXPECT:  3 is odd
+' EXPECT:  4 is even

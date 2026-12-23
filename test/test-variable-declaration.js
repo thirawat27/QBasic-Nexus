@@ -647,7 +647,7 @@ const testCases = [
             PRINT Add(1, 2)
         `,
         shouldWork: true,
-        expectedOutput: ['3']
+        expectedOutput: [' 3 ']
     },
     {
         name: 'Recursive FUNCTION calls still work inside function bodies',
@@ -662,7 +662,7 @@ const testCases = [
             PRINT Fact(5)
         `,
         shouldWork: true,
-        expectedOutput: ['120']
+        expectedOutput: [' 120 ']
     },
     {
         name: 'GOSUB shares variable updates with caller scope',
@@ -676,7 +676,7 @@ const testCases = [
             RETURN
         `,
         shouldWork: true,
-        expectedOutput: ['2']
+        expectedOutput: [' 2 ']
     },
     {
         name: 'Multi-dimensional array assignment writes the addressed element',
@@ -686,7 +686,7 @@ const testCases = [
             PRINT matrix(0, 1)
         `,
         shouldWork: true,
-        expectedOutput: ['2']
+        expectedOutput: [' 2 ']
     },
     {
         name: 'INPUT # preserves read value for undeclared variables',
@@ -695,7 +695,7 @@ const testCases = [
             PRINT x
         `,
         shouldWork: true,
-        expectedOutput: ['42'],
+        expectedOutput: [' 42 '],
         fileInput: '42'
     },
     {
@@ -738,7 +738,7 @@ const testCases = [
             PRINT INP(123)
         `,
         shouldWork: true,
-        expectedOutput: ['255', '7']
+        expectedOutput: [' 255 ', ' 7 ']
     },
     {
         name: 'QB64 memory block helpers support binary get put and fill semantics',
@@ -769,7 +769,7 @@ const testCases = [
             PRINT _MEMEXISTS(block)
         `,
         shouldWork: true,
-        expectedOutput: ['-1', '0', '513', 'AA', '-1', '0']
+        expectedOutput: ['-1 ', ' 0 ', ' 513 ', 'AA', '-1 ', ' 0 ']
     },
     {
         name: 'STATIC variables persist across SUB calls',
@@ -784,7 +784,7 @@ const testCases = [
             CALL CountHits
         `,
         shouldWork: true,
-        expectedOutput: ['1', '2']
+        expectedOutput: [' 1 ', ' 2 ']
     },
     {
         name: 'COMMON SHARED exposes globals inside SUB scopes',
@@ -800,7 +800,7 @@ const testCases = [
             PRINT total
         `,
         shouldWork: true,
-        expectedOutput: ['2']
+        expectedOutput: [' 2 ']
     },
     {
         name: 'Trampoline resumes after GOSUB inside IF blocks',
@@ -829,7 +829,7 @@ start:
             PRINT count
         `,
         shouldWork: true,
-        expectedOutput: ['3']
+        expectedOutput: [' 3 ']
     },
     {
         name: 'SELECT CASE works inside AST/trampoline bodies',
@@ -896,7 +896,7 @@ start:
             PRINT count
         `,
         shouldWork: true,
-        expectedOutput: ['4']
+        expectedOutput: [' 4 ']
     },
     {
         name: 'ON ERROR GOTO handler traps runtime errors and RESUME NEXT continues',
@@ -928,7 +928,7 @@ handler:
             'PRINT ERL\n' +
             'RESUME NEXT\n',
         shouldWork: true,
-        expectedOutput: ['before', '9', '3', 'after']
+        expectedOutput: ['before', ' 9 ', ' 3 ', 'after']
     },
     {
         name: 'ON ERROR RESUME NEXT skips failing statements automatically',
@@ -955,7 +955,7 @@ handler:
             'PRINT ERL\n' +
             'RESUME NEXT\n',
         shouldWork: true,
-        expectedOutput: ['before', '11', '3', 'after']
+        expectedOutput: ['before', ' 11 ', ' 3 ', 'after']
     },
     {
         name: 'RESUME label transfers control to the requested label',
@@ -980,13 +980,13 @@ recovery:
         name: 'Integer division truncates toward zero like QB64',
         code: 'PRINT -5 \\ 2',
         shouldWork: true,
-        expectedOutput: ['-2']
+        expectedOutput: ['-2 ']
     },
     {
         name: 'CINT uses banker\'s rounding like QB64',
         code: 'PRINT CINT(2.5)\nPRINT CINT(3.5)\nPRINT CINT(-2.5)\nPRINT CINT(-3.5)',
         shouldWork: true,
-        expectedOutput: ['2', '4', '-2', '-4']
+        expectedOutput: [' 2 ', ' 4 ', '-2 ', '-4 ']
     },
     {
         name: 'CINT overflow raises QB error 6 with the fault line',
@@ -1002,7 +1002,7 @@ recovery:
             'PRINT ERL\n' +
             'RESUME NEXT\n',
         shouldWork: true,
-        expectedOutput: ['before', '6', '3', 'after']
+        expectedOutput: ['before', ' 6 ', ' 3 ', 'after']
     },
     {
         name: 'Typed INTEGER assignments coerce array elements with QB-style rounding',
@@ -1011,7 +1011,7 @@ recovery:
             'values(1) = 3.5\n' +
             'PRINT values(1)\n',
         shouldWork: true,
-        expectedOutput: ['4']
+        expectedOutput: [' 4 ']
     },
     {
         name: 'Typed SINGLE assignments coerce string inputs to numeric values',
@@ -1020,7 +1020,7 @@ recovery:
             'ratio = "3.25"\n' +
             'PRINT ratio + 1\n',
         shouldWork: true,
-        expectedOutput: ['4.25']
+        expectedOutput: [' 4.25 ']
     },
     {
         name: 'DEFINT applies to implicit variables and DIM declarations without AS',
@@ -1032,7 +1032,7 @@ recovery:
             'PRINT answer\n' +
             'PRINT total\n',
         shouldWork: true,
-        expectedOutput: ['2', '4']
+        expectedOutput: [' 2 ', ' 4 ']
     },
     {
         name: 'DEFSTR coerces implicit string variables and DIM declarations without AS',
@@ -1058,7 +1058,7 @@ recovery:
             'PRINT c# / 2\n' +
             'PRINT d&\n',
         shouldWork: true,
-        expectedOutput: ['2', '4.25', '2', '6']
+        expectedOutput: [' 2 ', ' 4.25 ', ' 2 ', ' 6 ']
     },
     {
         name: 'Suffix function names compile and return through safe JS storage names',
@@ -1068,7 +1068,7 @@ recovery:
             'END FUNCTION\n' +
             'PRINT Add%(1.5, 2.5)\n',
         shouldWork: true,
-        expectedOutput: ['4']
+        expectedOutput: [' 4 ']
     },
     {
         name: 'FUNCTION results respect default DEFINT coercion',
@@ -1079,7 +1079,7 @@ recovery:
             'END FUNCTION\n' +
             'PRINT Total()\n',
         shouldWork: true,
-        expectedOutput: ['2']
+        expectedOutput: [' 2 ']
     },
     {
         name: 'OPTION BASE 1 shifts default array lower bounds and keeps LBOUND UBOUND in sync',
@@ -1093,7 +1093,7 @@ recovery:
             'PRINT values(1)\n' +
             'PRINT values(3)\n',
         shouldWork: true,
-        expectedOutput: ['1', '3', '7', '9']
+        expectedOutput: [' 1 ', ' 3 ', ' 7 ', ' 9 ']
     },
     {
         name: 'Explicit array bounds support non-zero and negative lower indexes',
@@ -1106,7 +1106,7 @@ recovery:
             'PRINT offsets(-2)\n' +
             'PRINT offsets(1)\n',
         shouldWork: true,
-        expectedOutput: ['-2', '1', '10', '20']
+        expectedOutput: ['-2 ', ' 1 ', ' 10 ', ' 20 ']
     },
     {
         name: 'REDIM PRESERVE keeps overlapping values with OPTION BASE arrays',
@@ -1123,7 +1123,7 @@ recovery:
             'PRINT items(3)\n' +
             'PRINT items(5)\n',
         shouldWork: true,
-        expectedOutput: ['1', '5', '10', '30', '0']
+        expectedOutput: [' 1 ', ' 5 ', ' 10 ', ' 30 ', ' 0 ']
     },
     {
         name: 'Auto-declared arrays honor OPTION BASE and rebuild correctly after ERASE',
@@ -1139,7 +1139,7 @@ recovery:
             'PRINT UBOUND(scores)\n' +
             'PRINT scores(4)\n',
         shouldWork: true,
-        expectedOutput: ['1', '3', '0', '1', '4', '11']
+        expectedOutput: [' 1 ', ' 3 ', ' 0 ', ' 1 ', ' 4 ', ' 11 ']
     },
     {
         name: 'TYPE assignments copy coerced fields instead of aliasing the source object',
@@ -1155,13 +1155,13 @@ recovery:
             'PRINT dst.Value\n' +
             'PRINT src.Value\n',
         shouldWork: true,
-        expectedOutput: ['2', '9']
+        expectedOutput: [' 2 ', ' 9 ']
     },
     {
         name: 'VAL parses QB-style hexadecimal and D-exponent prefixes',
         code: 'PRINT VAL("&HFF")\nPRINT VAL("1.5D2")\nPRINT VAL("ABC")',
         shouldWork: true,
-        expectedOutput: ['255', '150', '0']
+        expectedOutput: [' 255 ', ' 150 ', ' 0 ']
     },
     {
         name: 'Invalid string arithmetic raises QB type mismatch',
@@ -1174,7 +1174,7 @@ recovery:
             'PRINT ERR\n' +
             'PRINT ERL\n',
         shouldWork: true,
-        expectedOutput: ['13', '2']
+        expectedOutput: [' 13 ', ' 2 ']
     },
     {
         name: 'Arithmetic overflow surfaces QB error 6 from the expression path',
@@ -1187,7 +1187,7 @@ recovery:
             'PRINT ERR\n' +
             'PRINT ERL\n',
         shouldWork: true,
-        expectedOutput: ['6', '2']
+        expectedOutput: [' 6 ', ' 2 ']
     },
     {
         name: 'Relational operators return QB-style -1 and 0 for numeric and string comparisons',
@@ -1200,7 +1200,7 @@ recovery:
             'PRINT "abc" < "abcd"\n' +
             'PRINT "abcd" > "abc"\n',
         shouldWork: true,
-        expectedOutput: ['-1', '0', '-1', '0', '-1', '0', '-1']
+        expectedOutput: ['-1 ', ' 0 ', '-1 ', ' 0 ', '-1 ', ' 0 ', '-1 ']
     },
     {
         name: 'Logical operators use QB bitwise semantics for boolean and numeric expressions',
@@ -1213,7 +1213,7 @@ recovery:
             'PRINT (2 < 1) OR (4 < 5)\n' +
             'PRINT NOT (2 < 3)\n',
         shouldWork: true,
-        expectedOutput: ['-1', '1', '7', '6', '-1', '-1', '0']
+        expectedOutput: ['-1 ', ' 1 ', ' 7 ', ' 6 ', '-1 ', '-1 ', ' 0 ']
     },
     {
         name: 'SELECT CASE uses QB-style comparisons for exact matches and string ranges',
@@ -1244,7 +1244,7 @@ recovery:
             'PRINT ERR\n' +
             'PRINT ERL\n',
         shouldWork: true,
-        expectedOutput: ['13', '2']
+        expectedOutput: [' 13 ', ' 2 ']
     },
     {
         name: 'DO UNTIL conditions reject string truthiness and raise QB type mismatch',
@@ -1259,7 +1259,7 @@ recovery:
             'PRINT ERR\n' +
             'PRINT ERL\n',
         shouldWork: true,
-        expectedOutput: ['13', '2']
+        expectedOutput: [' 13 ', ' 2 ']
     },
     {
         name: 'OPEN rejects invalid file numbers with QB error 64',
@@ -1272,7 +1272,7 @@ recovery:
             'PRINT ERR\n' +
             'PRINT ERL\n',
         shouldWork: true,
-        expectedOutput: ['64', '2']
+        expectedOutput: [' 64 ', ' 2 ']
     },
     {
         name: 'INPUT # reports bad file mode on write-only handles',
@@ -1286,7 +1286,7 @@ recovery:
             'PRINT ERR\n' +
             'PRINT ERL\n',
         shouldWork: true,
-        expectedOutput: ['54', '3']
+        expectedOutput: [' 54 ', ' 3 ']
     },
     {
         name: 'INPUT # reports QB error 61 when reading past EOF',
@@ -1304,7 +1304,7 @@ recovery:
             'PRINT ERR\n' +
             'PRINT ERL\n',
         shouldWork: true,
-        expectedOutput: ['61', '7']
+        expectedOutput: [' 61 ', ' 7 ']
     },
     {
         name: 'Procedure-local ON ERROR handlers stay isolated inside SUB bodies',
@@ -1332,7 +1332,7 @@ recovery:
             PRINT POINT(1)
         `,
         shouldWork: true,
-        expectedOutput: ['4', '10', '12']
+        expectedOutput: [' 4 ', ' 10 ', ' 12 ']
     },
     {
         name: 'CRT graphics helpers stay callable through the web runtime bindings',
@@ -1464,7 +1464,7 @@ recovery:
             const actual = JSON.stringify(setupResult.calls);
             const expected = JSON.stringify([
                 ['setAlpha', 64, null, 1, 3, 9],
-                ['clearColor', -65536, 9],
+                ['clearColor', 0xFFFF0000, 9],
             ]);
             if (actual !== expected) {
                 throw new Error(`Expected runtime calls ${expected}, got ${actual}`);
@@ -1477,7 +1477,7 @@ recovery:
             PRINT _MEMEXISTS(_MEMIMAGE(9))
         `,
         shouldWork: true,
-        expectedOutput: ['-1'],
+        expectedOutput: ['-1 '],
         setup() {
             return {
                 runtimeOverrides: {
@@ -1569,7 +1569,7 @@ recovery:
             _SNDCLOSE sid
         `,
         shouldWork: true,
-        expectedOutput: ['12.5', '1.5', '0', '-1', '0'],
+        expectedOutput: [' 12.5 ', ' 1.5 ', ' 0 ', '-1 ', ' 0 '],
         setup() {
             const soundState = {
                 nextId: 1,
@@ -1659,7 +1659,7 @@ recovery:
             PRINT _TOTALDROPPEDFILES
         `,
         shouldWork: true,
-        expectedOutput: ['-1', '1024', '768', '2', 'drop-a.bas', '-1', '127.0.0.1:9000', 'typed', '', '0'],
+        expectedOutput: ['-1 ', ' 1024 ', ' 768 ', ' 2 ', 'drop-a.bas', '-1 ', '127.0.0.1:9000', 'typed', '', ' 0 '],
         setup() {
             const state = {
                 droppedFiles: ['drop-a.bas', 'drop-b.bas'],
@@ -1822,7 +1822,7 @@ recovery:
             PRINT n
         `,
         shouldWork: true,
-        expectedOutput: ['A,B', 'Q"R', '12']
+        expectedOutput: ['A,B', 'Q"R', ' 12 ']
     },
     {
         name: 'INPUT # supports array elements and TYPE member-chain targets',
@@ -1848,7 +1848,7 @@ recovery:
             PRINT n
         `,
         shouldWork: true,
-        expectedOutput: ['HELL', 'xy ', '7']
+        expectedOutput: ['HELL', 'xy ', ' 7 ']
     },
     {
         name: 'LINE INPUT # supports TYPE member-chain targets',
@@ -1894,7 +1894,10 @@ recovery:
             CLOSE #f
         `,
         shouldWork: true,
-        expectedOutput: ['1', '6', 'ABC', '3', 'BC', '3', '-1']
+        // Like QB64, a line of a file ends with two bytes on Windows and one elsewhere.
+        expectedOutput: process.platform === 'win32'
+            ? [' 1 ', ' 7 ', 'ABC', ' 3 ', 'BC', ' 3 ', ' 0 ']
+            : [' 1 ', ' 6 ', 'ABC', ' 3 ', 'BC', ' 3 ', '-1 ']
     },
     {
         name: 'Directory helpers support MKDIR, CHDIR, NAME, KILL, DIR$, and existence checks',
@@ -1919,7 +1922,7 @@ recovery:
             PRINT _FILEEXISTS("docs/beta.txt")
         `,
         shouldWork: true,
-        expectedOutput: ['-1', '0', '-1', 'beta.txt', '', '0']
+        expectedOutput: ['-1 ', ' 0 ', '-1 ', 'beta.txt', '', ' 0 ']
     },
     {
         name: 'FIELD with RANDOM files preserves fixed-length records across PUT # and GET #',
@@ -1973,7 +1976,7 @@ recovery:
             PRINT readBack
         `,
         shouldWork: true,
-        expectedOutput: ['513']
+        expectedOutput: [' 513 ']
     },
     {
         name: 'BINARY PUT # and GET # preserve TYPE records with fixed strings and scalars',
@@ -1998,7 +2001,7 @@ recovery:
             PRINT target.Tag
         `,
         shouldWork: true,
-        expectedOutput: ['258', 'AB  ']
+        expectedOutput: [' 258 ', 'AB  ']
     },
     {
         name: 'RANDOM GET # and PUT # preserve nested TYPE records',
@@ -2027,7 +2030,7 @@ recovery:
             PRINT target.Tag
         `,
         shouldWork: true,
-        expectedOutput: ['1025', 'ZX  ']
+        expectedOutput: [' 1025 ', 'ZX  ']
     },
     {
         name: 'GET # supports array elements and TYPE member-chain targets',
@@ -2066,7 +2069,7 @@ recovery:
             PRINT nums(1)
         `,
         shouldWork: true,
-        expectedOutput: ['ABC', '9']
+        expectedOutput: ['ABC', ' 9 ']
     },
     {
         name: 'OPEN accepts ACCESS and SHARED clauses for binary file workflows',
@@ -2197,7 +2200,7 @@ done:
             PRINT _FILEEXISTS("trampoline.txt")
         `,
         shouldWork: true,
-        expectedOutput: ['-1']
+        expectedOutput: ['-1 ']
     },
     {
         name: 'LSET and RSET statements align fixed-length strings',
@@ -2274,7 +2277,7 @@ done:
             PRINT _CV("DOUBLE", _MK$("DOUBLE", 3.5))
         `,
         shouldWork: true,
-        expectedOutput: ['513', '70000', '15', '225', '321', '3.5']
+        expectedOutput: [' 513 ', ' 70000 ', ' 15 ', ' 225 ', ' 321 ', ' 3.5 ']
     },
     {
         name: '$INCLUDE resolves relative to the source file path',
@@ -2307,7 +2310,7 @@ done:
             PRINT Rings
         `,
         shouldWork: true,
-        expectedOutput: ['12']
+        expectedOutput: [' 12 ']
     },
     {
         name: 'CONST list declares every name and later ones can use earlier ones',
@@ -2318,7 +2321,7 @@ done:
             PRINT C
         `,
         shouldWork: true,
-        expectedOutput: ['1', '2', '3']
+        expectedOutput: [' 1 ', ' 2 ', ' 3 ']
     },
     {
         name: 'CONST with a type suffix can be used with or without it',
@@ -2330,7 +2333,7 @@ done:
             PRINT Title
         `,
         shouldWork: true,
-        expectedOutput: ['5', '5', 'hi', 'hi']
+        expectedOutput: [' 5 ', ' 5 ', 'hi', 'hi']
     },
     {
         name: 'CONST is visible in SUB and FUNCTION without SHARED',
@@ -2346,7 +2349,7 @@ done:
             END FUNCTION
         `,
         shouldWork: true,
-        expectedOutput: ['24', '15']
+        expectedOutput: [' 24 ', ' 15 ']
     },
     {
         name: 'CONST inside a SUB stays local to it',
@@ -2361,7 +2364,7 @@ done:
             END SUB
         `,
         shouldWork: true,
-        expectedOutput: ['9', '1', '0']
+        expectedOutput: [' 9 ', ' 1 ', ' 0 ']
     },
     {
         name: 'Parameters and DIM in a SUB hide a CONST of the same name',
@@ -2380,7 +2383,7 @@ done:
             END SUB
         `,
         shouldWork: true,
-        expectedOutput: ['9', '7', '1']
+        expectedOutput: [' 9 ', ' 7 ', ' 1 ']
     },
     {
         name: 'CONST works with DIM SHARED and SHARED',
@@ -2396,7 +2399,7 @@ done:
             END SUB
         `,
         shouldWork: true,
-        expectedOutput: ['13']
+        expectedOutput: [' 13 ']
     },
     {
         name: 'CONST keeps its value across GOTO, GOSUB and IF blocks',
@@ -2415,7 +2418,7 @@ done:
             RETURN
         `,
         shouldWork: true,
-        expectedOutput: ['3', '3']
+        expectedOutput: [' 3 ', ' 3 ']
     },
     {
         name: 'CONST keeps its value across GOTO inside a SUB',
@@ -2430,7 +2433,7 @@ done:
             END SUB
         `,
         shouldWork: true,
-        expectedOutput: ['2']
+        expectedOutput: [' 2 ']
     },
     {
         name: 'CONST TRUE and FALSE replace the built-in ones',
@@ -2444,7 +2447,7 @@ done:
             END SUB
         `,
         shouldWork: true,
-        expectedOutput: ['-1', '0', 'yes']
+        expectedOutput: ['-1 ', ' 0 ', 'yes']
     },
     {
         name: 'Assigning to a CONST is reported',
@@ -2500,7 +2503,7 @@ done:
             END FUNCTION
         `,
         shouldWork: true,
-        expectedOutput: ['3', '7', '2', '8', '3']
+        expectedOutput: [' 3 ', ' 7 ', ' 2 ', ' 8 ', ' 3 ']
     },
     {
         name: 'An array and a variable that differ in case stay apart',
@@ -2514,7 +2517,7 @@ done:
             PRINT UBOUND(Score)
         `,
         shouldWork: true,
-        expectedOutput: ['6', '2', '3']
+        expectedOutput: [' 6 ', ' 2 ', ' 3 ']
     },
     {
         name: 'Unquoted DATA items keep their upper and lower case',
@@ -2539,7 +2542,7 @@ done:
             PRINT player.score
         `,
         shouldWork: true,
-        expectedOutput: ['5']
+        expectedOutput: [' 5 ']
     },
     {
         name: 'TYPE is known after GOTO, also when GOTO jumps over it',
@@ -2555,7 +2558,7 @@ done:
             PRINT p.x
         `,
         shouldWork: true,
-        expectedOutput: ['3']
+        expectedOutput: [' 3 ']
     },
     {
         name: 'CONST in a branch that does not run still has its value',
@@ -2573,7 +2576,7 @@ done:
             END SUB
         `,
         shouldWork: true,
-        expectedOutput: ['3', '4']
+        expectedOutput: [' 3 ', ' 4 ']
     },
     {
         name: 'JavaScript words are ordinary BASIC names',
@@ -2597,7 +2600,7 @@ done:
             END FUNCTION
         `,
         shouldWork: true,
-        expectedOutput: ['15', '0', '6', '2']
+        expectedOutput: [' 15 ', ' 0 ', ' 6 ', ' 2 ']
     },
     {
         name: 'DEF FN functions can be called',
@@ -2620,7 +2623,7 @@ done:
             RETURN
         `,
         shouldWork: true,
-        expectedOutput: ['16', '24', 'hi Bo', '11', '7', '12']
+        expectedOutput: [' 16 ', ' 24 ', 'hi Bo', ' 11 ', ' 7 ', ' 12 ']
     },
     {
         name: 'FUNCTION without parameters is called without parentheses',
@@ -2637,7 +2640,7 @@ done:
             END SUB
         `,
         shouldWork: true,
-        expectedOutput: ['5', '6', '5']
+        expectedOutput: [' 5 ', ' 6 ', ' 5 ']
     },
     {
         name: 'PRINT separates numbers instead of adding them',
@@ -2649,7 +2652,7 @@ done:
             PRINT "n"; 1
         `,
         shouldWork: true,
-        expectedOutput: ['1  2', '1 -2  3', '4  8x5', 'n1']
+        expectedOutput: [' 1  2 ', ' 1 -2  3 ', ' 4  8 x 5 ', 'n 1 ']
     },
     {
         name: 'PRINT # separates numbers so that INPUT # can read them back',
@@ -2666,7 +2669,7 @@ done:
             PRINT m$
         `,
         shouldWork: true,
-        expectedOutput: ['1  2', 'a3']
+        expectedOutput: [' 1  2 ', 'a 3 ']
     },
     {
         name: 'LINE, CIRCLE and COLOR accept B, BF and left out arguments',
@@ -2735,7 +2738,7 @@ done:
             END FUNCTION
         `,
         shouldWork: true,
-        expectedOutput: ['5', '7', '10']
+        expectedOutput: [' 5 ', ' 7 ', ' 10 ']
     },
     {
         name: 'DEF FN over several lines',
@@ -2768,7 +2771,7 @@ done:
             PRINT FNName$("x")
         `,
         shouldWork: true,
-        expectedOutput: ['3', '8', '2', '99', '20', '10', '5', '<x>']
+        expectedOutput: [' 3 ', ' 8 ', ' 2 ', ' 99 ', ' 20 ', ' 10 ', ' 5 ', '<x>']
     },
     {
         name: '_RGB32 accepts grey, alpha and grey with alpha',
@@ -2780,7 +2783,7 @@ done:
             PRINT _ALPHA32(_RGB32(1, 2, 3))
         `,
         shouldWork: true,
-        expectedOutput: ['17', '128', '64', '9', '255']
+        expectedOutput: [' 17 ', ' 128 ', ' 64 ', ' 9 ', ' 255 ']
     }
 ];
 
