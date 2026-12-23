@@ -4,6 +4,13 @@ All notable changes to "QBasic Nexus" extension will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-23
+
+### 📝 Documentation
+
+- **README shows the extension in pictures**: the editor, the Retro CRT and the tutorial.
+- **README describes `qbasic-nexus.externalBuildTimeoutMs`** and names the VS Code version that is really needed, 1.125.0.
+
 ## [2.0.1] - 2026-12-23
 
 ### 🐛 Bug Fixes
