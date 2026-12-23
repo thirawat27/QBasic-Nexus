@@ -4,6 +4,8 @@ All notable changes to "QBasic Nexus" extension will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-23
+
 ### 🐛 Bug Fixes
 
 - **Renumber Lines keeps the program working**: `GOTO`, `GOSUB`, `THEN`, `ELSE`, `RESTORE`, `RESUME`, `RUN`, `RETURN`, `ON ... GOTO` lists and `ERL = n` now follow the new numbers, also outside the selection. Several selections share one sequence, and a selection whose new numbers are already used elsewhere is refused.
@@ -14,6 +16,30 @@ All notable changes to "QBasic Nexus" extension will be documented in this file.
 - **Thai and other non-ASCII text in build output is no longer broken** when a character arrives in two pieces.
 - **The TODO view no longer misses files saved, deleted or removed from the workspace during its first scan.**
 - **Saving a file analyses it once** instead of twice.
+- **Programs that use `CONST` now run in the Retro CRT** instead of stopping with "Identifier has already been declared". Every name in a `CONST A = 1, B = 2` list is now declared, constants are visible inside `SUB` / `FUNCTION` and after `GOTO` / `GOSUB`, `CONST Max% = 5` can be read as `Max`, and assigning to a constant is reported as an error.
+- **32-bit colours are drawn as written in the Retro CRT**: `CIRCLE`, `LINE`, `PSET`, `PRESET`, `PAINT`, `VIEW`, `DRAW`, `COLOR` and `_PRINTSTRING` used only the last four bits of an `_RGB32` colour, so most colours came out nearly black.
+- **`LINE ..., B` and `BF` draw boxes**, and colours left out in `LINE`, `CIRCLE`, `COLOR` and `VIEW` no longer shift the arguments after them.
+- **`PRINT 1; 2` prints both numbers** instead of their sum. `PRINT #` and `LPRINT` keep numbers apart too.
+- **The built-in transpiler ignores upper and lower case in names**, as BASIC does: variables, constants, labels, `SUB`, `FUNCTION` and `TYPE` names.
+- **Names such as `new`, `class` or `Number` work** although JavaScript uses them itself.
+- **`DEF FN` functions and `FUNCTION`s without parameters can be called**, for example `x = Total`.
+- **`CONST`, `TYPE` and `DEF FN` lines count even when `GOTO` or `IF` skips them.**
+- **`PAINT` stays inside the shape**, also when the border is see-through, and fills areas larger than half the screen. Lines, circles, boxes and `DRAW` are now plotted as whole pixels, as in QBasic, instead of being smoothed. Arcs run counter-clockwise, negative `CIRCLE` angles draw the pie-slice lines, and `LINE ..., BF` includes its last row and column.
+- **`TYPE` variables can be passed to a `SUB` or `FUNCTION`**, which can also change their fields.
+- **`_RGB32` accepts grey and alpha values**: `_RGB32(grey)`, `_RGB32(grey, alpha)` and `_RGB32(r, g, b, alpha)`.
+- **`DEF FN ... END DEF` blocks work**, with `EXIT DEF`. `EXIT DEF` outside such a block is reported by name.
+- **Several statements on one line work**: `PRINT "a": PRINT "b"`, `FOR ...: NEXT: PRINT` and every statement after `THEN` or `ELSE` of a one-line `IF` used to print stray zeros or fail.
+- **`SUB` and `FUNCTION` can change the variables they are given**, as BASIC passes them by reference. `(x)` in parentheses and `BYVAL` still pass a copy.
+- **Operators follow the order of BASIC**: `2 * 3 ^ 2` is 18 instead of 36, `-2 ^ 2` is -4, `\` and `MOD` come after `*` and `/` and round their operands, and `NOT` covers a whole comparison.
+- **All forms of numbers are read**: `1#`, `70000&`, `1D2`, `&O17` and `&B101`, and the types `~%`, `~&`, `%%`, `&&` and `_UNSIGNED`.
+- **`DATA` keeps negative numbers and unquoted text with spaces.**
+- **`FOR` reads its limit and step once**, before the loop starts.
+- **`PRINT USING` matches QB64** for `$$`, `**`, `+`, `-`, `^^^^`, `_`, too long numbers (`%`) and formats used for several values.
+- **Loops no longer freeze the Retro CRT**: programs that wait with `DO: LOOP UNTIL INKEY$ <> ""`, `WHILE _MOUSEINPUT: WEND` or `GOTO` receive keys and mouse input, and running a program again ends the one before. `INPUT$(1)` waits for a key, and `INPUT$(n, #1)` reads from a file.
+- **Every tutorial lesson runs**: the lessons on arrays of a `TYPE`, `_MEMCOPY`, `_MEMFILL`, `INPUT$` and splitting strings failed or showed nothing.
+- **`INPUT` asks like BASIC**: `INPUT "Name"; n$` and `INPUT n$` show a question mark, and `INPUT a, b` reads `1, 2` from one line. An answer that does not fit is asked again (`Redo from start`) instead of ending the program.
+- **Fields of a `TYPE` are no longer reported as misspelled statements.**
+- **Smaller fixes checked against QB64**: `SEEK(n)` can be read, `INPUT #` splits numbers at spaces, `CLOSE` without a number waits until the files are closed, `ERASE` keeps the bounds of an array, `REDIM _PRESERVE` works, `LEN` gives the size of a `TYPE` variable, `HEX$` and `OCT$` accept negative numbers, and `SINGLE` variables keep 7 digits, so adding `.1` ten times gives 1.
 
 ## [2.0.0] - 2026-11-19
 

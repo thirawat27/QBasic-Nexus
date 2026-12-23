@@ -123,6 +123,7 @@ test('CompilationCache respects enabled=false', () => {
 // ─── Phase 2: Transpiler pipeline ────────────────────────────────────────────
 console.log('\n📦 Phase 2: Transpiler Pipeline Tests');
 const InternalTranspiler = require('../src/compiler/transpiler');
+const { BUILTIN_FUNCS } = require('../src/compiler/constants');
 const { makeIdentifierRegex } = require('../src/providers/patterns');
 
 test('Transpile PRINT "Hello"', () => {
@@ -324,7 +325,7 @@ test('Web transpile preserves memory helpers and extended alpha variants on shar
     '_memcopy(0, 4, 2, 0, 8);',
     '_memfree(0);',
     '_setAlpha(64, undefined, 1, 3, 9);',
-    '_clearColor((((r, g, b) => (255 << 24) | (r << 16) | (g << 8) | b))(255, 0, 0), 9);',
+    `_clearColor((${BUILTIN_FUNCS._RGB32})(255, 0, 0), 9);`,
   ];
 
   for (const call of expectedCalls) {

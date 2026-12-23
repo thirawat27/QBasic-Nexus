@@ -17,6 +17,8 @@
       const numeric = Number(value);
       if (!Number.isFinite(numeric)) return 0;
       const integer = Math.trunc(numeric);
+      // Above 255 it is a 32-bit colour, not a palette number.
+      if (integer > 255) return integer;
       return integer < 0 ? 0 : integer & mask;
     }
 

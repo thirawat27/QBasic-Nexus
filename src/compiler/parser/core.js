@@ -3,6 +3,25 @@
 const { TokenType } = require('../constants');
 const STATEMENT_END_KEYWORDS = new Set(['THEN', 'ELSE', 'ELSEIF']);
 
+// Statements that give a value to the variables they name.
+const CHANGING_KEYWORDS = new Set([
+  'CALL', 'FOR', 'GET', 'INPUT', 'LET', 'LINE', 'LSET', 'MID$', 'READ', 'REDIM', 'RSET', 'SWAP',
+  '_MEMGET',
+]);
+
+// Valid BASIC names that cannot be JavaScript variables, or that would hide a
+// global the generated code relies on.
+const RESERVED_JS_NAMES = new Set(
+  (
+    'arguments await break case catch class const continue debugger default delete do else enum ' +
+    'eval export extends false finally for function if implements import in instanceof interface ' +
+    'let new null package private protected public return static super switch this throw true try ' +
+    'typeof var void while with yield ' +
+    'undefined NaN Infinity isNaN parseInt parseFloat Array Boolean Date Error JSON Map Math ' +
+    'Number Object Promise RegExp Set String Symbol console globalThis process require window'
+  ).split(' '),
+);
+
 // -- Codegen helpers (module-level: pure, shared across every parse) ----------
 
 // _emit runs once per generated line, and `'  '.repeat(n)` allocated a fresh
@@ -130,6 +149,16 @@ module.exports = {
     this.scopeStorageOverrides = [new Map()];
     this.scopeKinds = ['global'];
     this.sharedVars = new Set();
+    /** @type {Map<Set<string>, Set<string>>} CONST names of each scope */
+    this.constants = new Map();
+    /** @type {Set<string>} FUNCTION and DEF FN names, callable without `()` */
+    this.functionNames = new Set();
+    /** @type {string[]} Module-level lines that run before the program */
+    this.declarations = [];
+    /** @type {Map<string, boolean[]>} Parameters a SUB or FUNCTION may change */
+    this.changedParams = new Map();
+    /** True inside `DEF FN ... END DEF`, which shares the module's variables. */
+    this.inDefFn = false;
     this.typeDefinitions = new Map();
     this.defaultTypeMap = Object.create(null);
     this.optionBase = 0;
@@ -206,6 +235,57 @@ module.exports = {
     this.currentVars.add(name);
   },
 
+  /**
+   * Registers a CONST. Module-level constants are visible in every SUB and
+   * FUNCTION, and `CONST Max% = 5` can also be read as `Max`.
+   */
+  _addConst(name) {
+    const storageName = this._plainStorageName(name);
+    const bareName = name.replace(/[^A-Za-z0-9_]+$/, '');
+    const names = this.currentVars.has(bareName) ? [name] : [name, bareName];
+
+    if (!this.constants.has(this.currentVars)) {
+      this.constants.set(this.currentVars, new Set());
+    }
+    for (const constName of names) {
+      this._addVar(constName);
+      this._setStorageOverride(constName, storageName);
+      this.constants.get(this.currentVars).add(constName);
+      if (!this.currentProcedure) this.sharedVars.add(constName);
+    }
+  },
+
+  /**
+   * CONST, TYPE and DEF FN are declarations, not steps: they count for the
+   * whole program or procedure, also when GOTO or IF skips the line.
+   */
+  _emitDeclaration(code) {
+    const owner = this.currentProcedure || this;
+    owner.declarations = owner.declarations || [];
+    owner.declarations.push(code);
+  },
+
+  /**
+   * Declares a variable at its first use. The value is kept when a GOTO jumps
+   * back over this statement: `var` is hoisted, so only the first run sees
+   * `undefined`.
+   */
+  _emitImplicitVariable(storageName, initializer, isArray = false) {
+    if (!this.inDefFn) {
+      this._emit(`var ${storageName} = ${storageName} === undefined ? ${initializer} : ${storageName};`);
+    } else if (isArray) {
+      this._emitDeclaration(`var ${storageName};`);
+      this._emit(`if (${storageName} === undefined) ${storageName} = ${initializer};`);
+    } else {
+      this._emitDeclaration(`var ${storageName} = ${initializer};`);
+    }
+  },
+
+  _isConst(name) {
+    const scope = this.currentVars.has(name) ? this.currentVars : this.scopes[0];
+    return Boolean(this.constants.get(scope)?.has(name));
+  },
+
   _setVarMetadata(name, metadata) {
     if (!metadata) return;
     this.currentMetadata.set(name, metadata);
@@ -239,13 +319,24 @@ module.exports = {
     return this._encodeStorageName(`label_${String(label || '')}`);
   },
 
+  _plainStorageName(name) {
+    return this._isSafeJavaScriptIdentifier(name) && !RESERVED_JS_NAMES.has(name)
+      ? name
+      : this._encodeStorageName(name);
+  },
+
+  /** TYPE names are apart from variables: `DIM player AS Player` is valid. */
+  _typeStorageName(name) {
+    return this._encodeStorageName(`type_${name}`);
+  },
+
   _resolveStorageName(name) {
     const storageOverride = this._getStorageOverride(name);
     if (storageOverride) return storageOverride;
 
     return this._isCurrentFunctionName(name)
       ? this.currentFunction.resultVar
-      : (this._isSafeJavaScriptIdentifier(name) ? name : this._encodeStorageName(name));
+      : this._plainStorageName(name);
   },
 
   _hasVar(name) {
@@ -332,7 +423,7 @@ module.exports = {
     }
 
     if (metadata.kind === 'type') {
-      return `${metadata.typeName}()`;
+      return `${this._typeStorageName(metadata.typeName)}()`;
     }
 
     if (metadata.kind === 'array') {
@@ -427,6 +518,9 @@ module.exports = {
     }
 
     const isArrayElement = indices.length > 0;
+    if (!isArrayElement && members.length === 0 && this._isConst(name)) {
+      this._raiseSyntaxError(`Cannot assign to constant "${name}".`, id);
+    }
     const wrapOptions = {};
     if (isArrayElement) wrapOptions.arrayElement = true;
     if (members.length > 0) wrapOptions.members = members.slice();
@@ -466,9 +560,7 @@ module.exports = {
               ? this._defaultInitializerForName(name)
               : (name.endsWith('$') ? '""' : '0')),
         );
-      // Keep the value when a GOTO jumps back over this statement: `var` is
-      // hoisted, so only the first run sees `undefined`.
-      this._emit(`var ${storageName} = ${storageName} === undefined ? ${initializer} : ${storageName};`);
+      this._emitImplicitVariable(storageName, initializer, isArrayElement);
     } else if (isArrayElement) {
       if (resolvedMetadata?.kind === 'array' && resolvedMetadata.autoArray) {
         this._emit(
@@ -616,8 +708,135 @@ module.exports = {
   },
 
   /**
+   * An array and a variable may share a name: `DIM Score(3)` and `score = 5`.
+   * Returns the spelling of each array, and of each variable that is assigned
+   * under another spelling of an array's name, so that the two stay apart.
+   */
+  _collectArraySpellings() {
+    const spellings = new Map();
+    const scalarSpellings = new Map();
+    const assigned = [];
+    let inDim = false;
+    let atStart = true;
+
+    for (let i = this.pos; i < this.tokens.length; i++) {
+      const { type, value } = this.tokens[i];
+      if (type === TokenType.NEWLINE || (type === TokenType.PUNCTUATION && value === ':')) {
+        inDim = false;
+        atStart = true;
+        continue;
+      }
+      if (type === TokenType.KEYWORD) {
+        if (value === 'DIM' || value === 'REDIM') inDim = true;
+        atStart = value === 'THEN' || value === 'ELSE' || value === 'FOR' || value === 'LET';
+        continue;
+      }
+      if (type === TokenType.IDENTIFIER) {
+        const next = this.tokens[i + 1]?.value;
+        const upper = value.toUpperCase();
+        if (inDim && next === '(' && !spellings.has(upper)) spellings.set(upper, value);
+        if (atStart && next === '=') assigned.push(value);
+      }
+      atStart = false;
+    }
+
+    for (const name of assigned) {
+      const upper = name.toUpperCase();
+      const array = spellings.get(upper);
+      if (array !== undefined && array !== name && !scalarSpellings.has(upper)) {
+        scalarSpellings.set(upper, name);
+      }
+    }
+    return { spellings, scalarSpellings };
+  },
+
+  /**
+   * BASIC passes variables by reference. Finds, for each SUB and FUNCTION, the
+   * parameters its code may change, so that only calls which need it copy the
+   * new values back. Naming one too many is harmless.
+   */
+  _collectChangedParams() {
+    const { tokens } = this;
+    const isPunc = (token, value) =>
+      token?.type === TokenType.PUNCTUATION && token.value === value;
+    const isStart = (i) =>
+      i === 0 || tokens[i - 1].type === TokenType.NEWLINE || isPunc(tokens[i - 1], ':');
+    const isHeader = (i) =>
+      tokens[i].type === TokenType.KEYWORD &&
+      (tokens[i].value === 'SUB' || tokens[i].value === 'FUNCTION') &&
+      tokens[i + 1]?.type === TokenType.IDENTIFIER &&
+      isStart(i);
+
+    const procedures = [];
+    for (let i = 0; i < tokens.length; i++) {
+      if (!isHeader(i)) continue;
+      const params = [];
+      let j = i + 2;
+      if (isPunc(tokens[j], '(')) {
+        let byValue = false;
+        for (j++; tokens[j] && tokens[j].type !== TokenType.NEWLINE; j++) {
+          const previous = tokens[j - 1];
+          if (tokens[j].type === TokenType.KEYWORD && tokens[j].value === 'BYVAL') byValue = true;
+          else if (
+            tokens[j].type === TokenType.IDENTIFIER &&
+            (isPunc(previous, '(') || isPunc(previous, ',') || previous.type === TokenType.KEYWORD) &&
+            !(previous.type === TokenType.KEYWORD && previous.value === 'AS')
+          ) {
+            params.push({ name: tokens[j].value, byValue: byValue || isPunc(tokens[j + 1], '(') });
+            byValue = false;
+          }
+        }
+      }
+      procedures.push({ name: tokens[i + 1].value, params, start: j });
+    }
+    const functions = new Set(procedures.map((procedure) => procedure.name));
+
+    for (const { name, params, start } of procedures) {
+      const changed = params.map(() => false);
+      const mark = (token) => {
+        params.forEach((param, index) => {
+          if (param.name === token.value && !param.byValue) changed[index] = true;
+        });
+      };
+      let first = start;
+      for (let i = start; params.length > 0 && i < tokens.length; i++) {
+        const token = tokens[i];
+        const isEnd = token.type === TokenType.NEWLINE || token.type === TokenType.EOF;
+        const isBreak =
+          isPunc(token, ':') ||
+          (token.type === TokenType.KEYWORD && STATEMENT_END_KEYWORDS.has(token.value));
+        if (!isEnd && !isBreak) continue;
+
+        const statement = tokens.slice(first, i);
+        const [head, second] = statement;
+        first = i + 1;
+        if (head?.type === TokenType.KEYWORD) {
+          if (head.value === 'END' && (second?.value === 'SUB' || second?.value === 'FUNCTION')) break;
+          if (CHANGING_KEYWORDS.has(head.value)) statement.forEach(mark);
+        } else if (head?.type === TokenType.IDENTIFIER) {
+          if (second?.type === TokenType.OPERATOR && second.value === '=') mark(head);
+          else if (functions.has(head.value)) statement.forEach(mark);
+        }
+        if (statement.some((item) => functions.has(item.value))) {
+          statement.forEach((item, index) => {
+            const [before, after] = [statement[index - 1], statement[index + 1]];
+            if (
+              (isPunc(before, '(') || isPunc(before, ',')) &&
+              (isPunc(after, ')') || isPunc(after, ','))
+            ) {
+              mark(item);
+            }
+          });
+        }
+      }
+      if (changed.includes(true)) this.changedParams.set(name, changed);
+    }
+  },
+
+  /**
    * Pre-pass over the whole token stream to collect DATA values and GOTO/GOSUB
-   * labels before the main parse. It runs on every token, so it walks the array
+   * labels before the main parse. It also gives every spelling of a name (BASIC
+   * ignores case) the first one used, and notes the FUNCTION names. It runs on every token, so it walks the array
    * directly instead of going through _check/_match/_advance -- those add three
    * call frames and a property load per token for no benefit here.
    */
@@ -627,6 +846,7 @@ module.exports = {
     const labels = this.labels;
     const dataValues = this.dataValues;
     const dataLabelIndex = this.dataLabelIndex;
+    const { spellings, scalarSpellings } = this._collectArraySpellings();
     // Scans from the current position and leaves this.pos untouched, matching
     // the original save/restore behaviour without mutating parser state.
     let i = this.pos;
@@ -637,12 +857,31 @@ module.exports = {
 
       // Collect labels for GOTO/GOSUB support
       if (token.type === TokenType.IDENTIFIER) {
-        const next = tokens[i + 1];
+        const upper = token.value.toUpperCase();
+        const scalar = scalarSpellings.get(upper);
         if (
-          next !== undefined &&
-          next.type === TokenType.PUNCTUATION &&
-          next.value === ':'
+          scalar !== undefined &&
+          token.value !== spellings.get(upper) &&
+          tokens[i + 1]?.value !== '('
         ) {
+          token.value = scalar;
+        } else {
+          const spelling = spellings.get(upper);
+          if (spelling === undefined) spellings.set(upper, token.value);
+          else token.value = spelling;
+        }
+
+        const previous = tokens[i - 1];
+        if (previous?.type === TokenType.KEYWORD) {
+          if (
+            previous.value === 'FUNCTION' ||
+            (previous.value === 'DEF' && upper.startsWith('FN'))
+          ) {
+            this.functionNames.add(token.value);
+          }
+        }
+
+        if (this._isLabelAt(i)) {
           labels.add(token.value);
           if (!dataLabelIndex.has(token.value)) {
             dataLabelIndex.set(token.value, dataValues.length);
@@ -672,22 +911,12 @@ module.exports = {
 
         let value;
         if (type === TokenType.STRING) {
-          value = `"${item.value}"`;
+          value = JSON.stringify(item.value);
           i++;
         } else if (type === TokenType.NUMBER) {
-          value = item.value;
-          i++;
-        } else if (type === TokenType.IDENTIFIER) {
-          value = `"${item.value}"`;
-          i++;
-        } else if (
-          type !== TokenType.EOF &&
-          type !== TokenType.NEWLINE &&
-          !(type === TokenType.KEYWORD && STATEMENT_END_KEYWORDS.has(item.value))
-        ) {
-          // Unrecognised item: skip it and record the placeholder, mirroring
-          // the original `else if (!this._isStmtEnd()) this._advance()` branch.
-          value = '0';
+          // Keep the spelling of `1.50` or `007` for READ into a string.
+          value =
+            String(Number(item.value)) === item.value ? item.value : JSON.stringify(item.value);
           i++;
         } else {
           break;
@@ -707,6 +936,8 @@ module.exports = {
         i++;
       }
     }
+
+    this._collectChangedParams();
   },
 
   _recordError(errorOrMessage) {
@@ -1453,10 +1684,14 @@ function _typedValueByteLength(spec) {
       case 'BYTE':
       case '_BIT':
       case '_BYTE':
+      case 'BYTE':
+      case 'UNSIGNED BYTE':
         return 1;
       case 'INTEGER':
+      case 'UNSIGNED INTEGER':
         return 2;
       case 'LONG':
+      case 'UNSIGNED LONG':
       case 'SINGLE':
         return 4;
       case 'DOUBLE':
@@ -1503,12 +1738,15 @@ function _serializeScalarValue(typeName, value) {
     case 'BYTE':
     case '_BIT':
     case '_BYTE':
+    case 'UNSIGNED BYTE':
       view.setInt8(0, Math.trunc(numericValue));
       break;
     case 'INTEGER':
+    case 'UNSIGNED INTEGER':
       view.setInt16(0, Math.trunc(numericValue), true);
       break;
     case 'LONG':
+    case 'UNSIGNED LONG':
       view.setInt32(0, Math.trunc(numericValue), true);
       break;
     case 'SINGLE':
@@ -1552,6 +1790,12 @@ function _deserializeScalarValue(typeName, data) {
     case '_BIT':
     case '_BYTE':
       return view.getInt8(0);
+    case 'UNSIGNED BYTE':
+      return view.getUint8(0);
+    case 'UNSIGNED INTEGER':
+      return view.getUint16(0, true);
+    case 'UNSIGNED LONG':
+      return view.getUint32(0, true);
     case 'INTEGER':
       return view.getInt16(0, true);
     case 'LONG':
@@ -1906,11 +2150,17 @@ function _qbArrayGet(root, ...indices) {
   return _qbAssertArrayPath(root, ...indices);
 }
 
-function _eraseArray(value) {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return [];
+// ERASE: every element gets its first value again; the bounds stay.
+function _eraseArray(value, initial = 0) {
+  if (!Array.isArray(value)) return [];
+  const reset = (items) => {
+    for (const index of Object.keys(items)) {
+      if (Array.isArray(items[index])) reset(items[index]);
+      else items[index] = typeof initial === 'function' ? initial() : initial;
+    }
+  };
+  reset(value);
+  return value;
 }
 
 function _lbound(arr, dim) {
@@ -3059,14 +3309,15 @@ async function _inputFileLine(filenum) {
   return line;
 }
 
-async function _inputFileToken(filenum) {
+async function _inputFileToken(filenum, isNumber = false) {
   if (_inputFileTokenFunc) {
     const delegatedHandle = _getFileHandle(filenum);
     if (delegatedHandle) {
       _assertFileReadable(delegatedHandle);
       _assertFileLockAllowed(delegatedHandle, 'read', delegatedHandle.pos, Number.POSITIVE_INFINITY);
     }
-    return String(await _inputFileTokenFunc(_coerceFileNumber(filenum)));
+    const token = String(await _inputFileTokenFunc(_coerceFileNumber(filenum), isNumber));
+    return isNumber ? _val(token) : token;
   }
 
   const handle = _getFileHandle(filenum);
@@ -3101,7 +3352,7 @@ async function _inputFileToken(filenum) {
     const start = handle.pos;
     while (handle.pos < data.length) {
       const ch = data[handle.pos];
-      if (ch === ',' || ch === '\\r' || ch === '\\n') {
+      if (ch === ',' || ch === '\\r' || ch === '\\n' || (isNumber && ch === ' ')) {
         break;
       }
       handle.pos++;
@@ -3224,6 +3475,16 @@ async function _getFileFields(filenum, position) {
   _applyFieldRecord(handle, data);
   handle.pos = offset + data.length;
   _syncFileHandle(handle);
+}
+
+// SEEK(n): the next record of a RANDOM file, else the next byte.
+function _seekPosition(filenum) {
+  const handle = _getFileHandle(_coerceFileNumber(filenum));
+  if (!handle) throw _qbMakeRuntimeError(52, undefined, _currentSourceLine);
+  const position = _loc(filenum);
+  return handle.mode === 'RANDOM' && handle.recordLength > 0
+    ? Math.floor(position / handle.recordLength) + 1
+    : position + 1;
 }
 
 function _seek(filenum, pos) {
@@ -3414,6 +3675,20 @@ function INSTR(start, str, find) {
   }
   const idx = str.indexOf(find, start - 1);
   return idx >= 0 ? idx + 1 : 0;
+}
+
+// PRINT a; b -- numbers next to each other stay apart, as in QBasic, where a
+// number is printed with a space after it and a space or minus sign before it.
+function _printItems(...items) {
+  let text = '';
+  let afterNumber = false;
+  for (const item of items) {
+    const isNumber = typeof item === 'number';
+    if (isNumber && afterNumber) text += item < 0 ? ' ' : '  ';
+    text += String(item);
+    afterNumber = isNumber;
+  }
+  return text;
 }
 
 // TRUE/FALSE constants
@@ -3690,6 +3965,16 @@ function _coerceScalarValue(typeName, value) {
       return _csng(value);
     case 'DOUBLE':
       return _cdbl(value);
+    case 'UNSIGNED INTEGER':
+      return _qbBankersRound(value) & 0xFFFF;
+    case 'UNSIGNED LONG':
+      return _qbBankersRound(value) >>> 0;
+    case 'BYTE':
+      return (_qbBankersRound(value) << 24) >> 24;
+    case 'UNSIGNED BYTE':
+      return _qbBankersRound(value) & 0xFF;
+    case 'INTEGER64':
+      return _qbBankersRound(value);
     default: {
       const numericValue = Number(value);
       return Number.isFinite(numericValue) ? numericValue : 0;
@@ -3739,7 +4024,8 @@ function _csng(value) {
   if (numeric !== 0 && Math.abs(numeric) > 3.402823466e38) {
     throw _qbMakeRuntimeError(6, undefined, _currentSourceLine);
   }
-  return Number(numeric);
+  // A SINGLE keeps 7 digits. Whole numbers stay exact, for 32-bit colours.
+  return Number.isInteger(numeric) ? numeric : Number(numeric.toPrecision(7));
 }
 function _cdbl(value) {
   return _qbNumber(value);
@@ -3789,6 +4075,31 @@ function _qbXor(left, right) {
   const leftOperand = _qbBitwiseOperand(left);
   const rightOperand = _qbBitwiseOperand(right);
   return leftOperand ^ rightOperand;
+}
+// Values that a SUB or FUNCTION gave to its parameters, for the caller's
+// variables. The caller reads them as soon as the call returns.
+let _qbChangedArgs = [];
+async function _qbCallByRef(procedure, args, setters) {
+  const result = await procedure(...args);
+  const changed = _qbChangedArgs;
+  _qbChangedArgs = [];
+  setters.forEach((setter, index) => {
+    if (setter && index in changed) setter(changed[index]);
+  });
+  return result;
+}
+// LEN: characters of a string, bytes of a TYPE variable or a number.
+function _qbLen(value, spec) {
+  if (typeof value === 'string') return value.length;
+  return _typedValueByteLength(spec) ?? 4;
+}
+// HEX$ and OCT$: a negative number shows the bits of its INTEGER or LONG.
+function _qbDigits(value, radix) {
+  let number = BigInt(_qbBankersRound(value));
+  if (number < 0n) {
+    number += number >= -32768n ? 65536n : number >= -2147483648n ? 4294967296n : 1n << 64n;
+  }
+  return number.toString(radix).toUpperCase();
 }
 function _qbEqv(left, right) {
   return _qbNot(_qbXor(left, right));
@@ -3844,15 +4155,52 @@ function _qbDiv(left, right) {
   return _qbNumber(left) / divisor;
 }
 function _qbIntDiv(left, right) {
-  return Math.trunc(_qbDiv(_fix(left), _fix(right)));
+  return Math.trunc(_qbDiv(_qbBankersRound(left), _qbBankersRound(right)));
 }
 function _qbMod(left, right) {
-  const divisor = _fix(right);
+  const divisor = _qbBankersRound(right);
   if (divisor === 0) {
     throw _qbMakeRuntimeError(11, undefined, _currentSourceLine);
   }
-  const dividend = _fix(left);
+  const dividend = _qbBankersRound(left);
   return dividend % divisor;
+}
+// Loops give the screen, the keyboard and the mouse a turn now and then.
+const _qbRunId = typeof _runtime !== 'undefined' ? _runtime.runId?.() : undefined;
+let _qbLastYield = Date.now();
+function _qbShouldYield() {
+  return Date.now() - _qbLastYield > 25;
+}
+async function _qbYield() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  _qbLastYield = Date.now();
+  // Another program was started meanwhile: this one ends.
+  if (_qbRunId !== undefined && _runtime.runId() !== _qbRunId) throw "__END__";
+}
+// INPUT of numbers or of several values: one line, a comma between the values.
+async function _inputItems(prompt, isNumber) {
+  for (;;) {
+    const line = String(await _input(prompt));
+    const items = (line.match(/\\s*"[^"]*"[^,]*|[^,]+|(?<=^|,)(?=,|$)/g) || []).map((item) =>
+      item.trim().replace(/^"([^"]*)"$/, '$1'),
+    );
+    const isValid = (item, index) =>
+      !isNumber[index] || item === '' || /^([+-]?(\\d+\\.?\\d*|\\.\\d+)([ED][+-]?\\d+)?|&[HOB][0-9A-F]+)[%&!#]*$/i.test(item);
+    if (items.length === isNumber.length && items.every(isValid)) {
+      return items.map((item, index) => (isNumber[index] ? _val(item) : item));
+    }
+    _print('Redo from start', true);
+  }
+}
+// INPUT$(n) without a file waits for n keys.
+async function _inputKeys(count) {
+  let keys = '';
+  while (keys.length < count) {
+    const key = INKEY();
+    if (key) keys += key;
+    else await _qbYield();
+  }
+  return keys;
 }
 function _qbTrackSourceLine(sourceLine) {
   const numericLine = Number(sourceLine);
@@ -4495,26 +4843,67 @@ break _qbRestart;
     return this._prev();
   },
 
+  /** Matches a word that is not a keyword of its own, such as B in LINE. */
+  _matchWord(word) {
+    const token = this._peek();
+    if (token?.type !== TokenType.IDENTIFIER || token.value.toUpperCase() !== word) return false;
+    this._advance();
+    return true;
+  },
+
+  /** An argument that may be left out, e.g. the colour in `LINE ..., , BF`. */
+  _parseOptionalExpr() {
+    const token = this._peek();
+    const isOmitted =
+      this._isStmtEnd() || (token?.type === TokenType.PUNCTUATION && token.value === ',');
+    return isOmitted ? 'undefined' : this._parseExpr();
+  },
+
   _isEnd() {
     const token = this.tokens[this.pos];
     return token === undefined || token.type === TokenType.EOF;
   },
 
+  /** Skips what separates statements: line breaks and colons. */
   _skipNewlines() {
-    while (this._check(TokenType.NEWLINE)) this._advance();
+    while (this._check(TokenType.NEWLINE) || this._matchPunc(':')) {
+      if (this._check(TokenType.NEWLINE)) this._advance();
+    }
+  },
+
+  _isLineEnd() {
+    const t = this.tokens[this.pos];
+    return !t || t.type === TokenType.EOF || t.type === TokenType.NEWLINE;
   },
 
   _isStmtEnd() {
+    if (this._isLineEnd()) return true;
     const t = this.tokens[this.pos];
-    if (!t || t.type === TokenType.EOF || t.type === TokenType.NEWLINE)
-      return true;
-    if (t.type === TokenType.KEYWORD && STATEMENT_END_KEYWORDS.has(t.value))
-      return true;
-    return false;
+    return (
+      (t.type === TokenType.PUNCTUATION && t.value === ':') ||
+      (t.type === TokenType.KEYWORD && STATEMENT_END_KEYWORDS.has(t.value))
+    );
+  },
+
+  /** A label is the first name of a line, before a colon. */
+  _isLabelAt(index) {
+    const next = this.tokens[index + 1];
+    if (
+      this.tokens[index]?.type !== TokenType.IDENTIFIER ||
+      next?.type !== TokenType.PUNCTUATION ||
+      next.value !== ':'
+    ) {
+      return false;
+    }
+    let before = index - 1;
+    if (this.tokens[before]?.type === TokenType.NUMBER) before--;
+    return before < 0 || this.tokens[before].type === TokenType.NEWLINE;
   },
 
   _skipToEndOfLine() {
-    while (!this._isStmtEnd() && !this._isEnd()) {
+    while (!this._isLineEnd()) {
+      const t = this.tokens[this.pos];
+      if (t.type === TokenType.KEYWORD && STATEMENT_END_KEYWORDS.has(t.value)) return;
       this._advance();
     }
   },

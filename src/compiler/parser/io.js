@@ -15,12 +15,11 @@ _parsePrint() {
       if (this._matchKw('USING')) {
         return this._parsePrintUsingFile(filenum);
       }
-      let line = '';
+      const items = [];
 
       // Collect all args into a string
       while (!this._isStmtEnd()) {
-        const expr = this._parseExpr();
-        line += `\${${expr}}`;
+        items.push(this._parseExpr());
         if (!this._isStmtEnd() && !this._matchPunc(',')) {
           if (this._matchPunc(';')) {
             // Suppress newline? handled by emit?
@@ -32,7 +31,7 @@ _parsePrint() {
       }
       // Append newline by default unless silenced?
       // Simplified: always append newline for now
-      this._emit(`await _printFile(${filenum}, \`${line}\\n\`);`);
+      this._emit(`await _printFile(${filenum}, _printItems(${items.join(', ')}) + '\\n');`);
       return;
     }
 
@@ -51,7 +50,8 @@ _parsePrint() {
       }
     }
 
-    const content = parts.length > 0 ? parts.join(' + ') : '""';
+    let content = parts.length > 0 ? parts[0] : '""';
+    if (parts.length > 1) content = `_printItems(${parts.join(', ')})`;
     // Use abstract _print function for runtime abstraction
     this._emit(
       `_print(${addNewline ? content : 'String(' + content + ')'}, ${addNewline});`,
@@ -72,7 +72,7 @@ _parseInput() {
         this._emit(
           `${target.targetExpr} = ${this._wrapAssignmentValue(
             target.name,
-            `await _inputFileToken(${filenum})`,
+            `await _inputFileToken(${filenum}${target.isStringLike ? '' : ', true'})`,
             target.wrapOptions,
           )};`,
         );
@@ -86,27 +86,33 @@ _parseInput() {
       return;
     }
 
-    let prompt = '""';
-
+    // `INPUT "Name"; n$` adds a question mark, `INPUT "Name", n$` does not.
+    this._matchPunc(';');
+    let prompt = '? ';
     if (this._check(TokenType.STRING)) {
       prompt = this._consume(TokenType.STRING).value;
-      this._matchPunc(',');
-      this._matchPunc(';');
+      if (!this._matchPunc(',') && this._matchPunc(';')) prompt += '? ';
     }
 
-    const escaped = prompt.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-
+    const targets = [];
     do {
-      const target = this._parseAssignableTarget({
-        contextLabel: 'INPUT',
-      });
+      targets.push(this._parseAssignableTarget({ contextLabel: 'INPUT' }));
+    } while (this._matchPunc(','));
 
+    const text = JSON.stringify(prompt);
+    let items = null;
+    const isNumber = targets.map((target) => !target.isStringLike);
+    if (targets.length > 1 || isNumber[0]) {
+      // `INPUT a, b` reads `1, 2` from one line; a wrong answer is asked again.
+      this._astTempId = (this._astTempId || 0) + 1;
+      items = `_items_${this._astTempId}`;
+      this._emit(`var ${items} = await _inputItems(${text}, [${isNumber.join(', ')}]);`);
+    }
+
+    targets.forEach((target, index) => {
+      const value = items ? `${items}[${index}]` : `await _input(${text})`;
       this._emit(
-        `${target.targetExpr} = ${this._wrapAssignmentValue(
-          target.name,
-          `await _input("${escaped}")`,
-          target.wrapOptions,
-        )};`,
+        `${target.targetExpr} = ${this._wrapAssignmentValue(target.name, value, target.wrapOptions)};`,
       );
 
       if (!target.isStringLike && target.metadata?.kind !== 'type') {
@@ -114,7 +120,7 @@ _parseInput() {
           `if (isNaN(Number(${target.targetExpr}))) ${target.targetExpr} = 0; else ${target.targetExpr} = Number(${target.targetExpr});`,
         );
       }
-    } while (this._matchPunc(','));
+    });
   },
 
 _parseData() {
@@ -248,23 +254,18 @@ _parseLine() {
     let fill = 'false';
 
     if (this._matchPunc(',')) {
-      if (!this._isStmtEnd() && !this._checkKw('B') && !this._checkKw('BF')) {
-        color = this._parseExpr();
-      }
+      color = this._parseOptionalExpr();
 
       if (this._matchPunc(',')) {
         // Box param
-        if (this._matchKw('B')) {
+        if (this._matchWord('B')) {
           box = 'true';
-        } else if (this._matchKw('BF')) {
+        } else if (this._matchWord('BF')) {
           box = 'true';
           fill = 'true';
         }
-      } else if (this._matchKw('B')) {
-        box = 'true';
-      } else if (this._matchKw('BF')) {
-        box = 'true';
-        fill = 'true';
+        // The line style is accepted but not drawn.
+        if (this._matchPunc(',')) this._parseExpr();
       }
     }
 
@@ -353,7 +354,7 @@ _parseOpen() {
 
 _parseClose() {
     if (this._isStmtEnd()) {
-      this._emit('_closeAll();');
+      this._emit('await _closeAll();');
       return;
     }
 

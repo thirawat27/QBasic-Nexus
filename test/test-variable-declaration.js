@@ -2299,6 +2299,488 @@ done:
             };
         },
         expectedOutput: ['Included']
+    },
+    {
+        name: 'CONST used in the main program',
+        code: `
+            CONST Rings = 12
+            PRINT Rings
+        `,
+        shouldWork: true,
+        expectedOutput: ['12']
+    },
+    {
+        name: 'CONST list declares every name and later ones can use earlier ones',
+        code: `
+            CONST A = 1, B = 2, C = A + B
+            PRINT A
+            PRINT B
+            PRINT C
+        `,
+        shouldWork: true,
+        expectedOutput: ['1', '2', '3']
+    },
+    {
+        name: 'CONST with a type suffix can be used with or without it',
+        code: `
+            CONST Max% = 5, Title$ = "hi"
+            PRINT Max%
+            PRINT Max
+            PRINT Title$
+            PRINT Title
+        `,
+        shouldWork: true,
+        expectedOutput: ['5', '5', 'hi', 'hi']
+    },
+    {
+        name: 'CONST is visible in SUB and FUNCTION without SHARED',
+        code: `
+            CONST R = 12, M% = 3
+            PRINT Twice(R)
+            Show
+            SUB Show
+                PRINT R + M
+            END SUB
+            FUNCTION Twice(x)
+                Twice = x + R
+            END FUNCTION
+        `,
+        shouldWork: true,
+        expectedOutput: ['24', '15']
+    },
+    {
+        name: 'CONST inside a SUB stays local to it',
+        code: `
+            CONST R = 1
+            Show
+            PRINT R
+            PRINT K
+            SUB Show
+                CONST R = 4, K = 5
+                PRINT R + K
+            END SUB
+        `,
+        shouldWork: true,
+        expectedOutput: ['9', '1', '0']
+    },
+    {
+        name: 'Parameters and DIM in a SUB hide a CONST of the same name',
+        code: `
+            CONST R = 1
+            ShowParam 9
+            ShowDim
+            PRINT R
+            SUB ShowParam (R)
+                PRINT R
+            END SUB
+            SUB ShowDim
+                DIM R
+                R = 7
+                PRINT R
+            END SUB
+        `,
+        shouldWork: true,
+        expectedOutput: ['9', '7', '1']
+    },
+    {
+        name: 'CONST works with DIM SHARED and SHARED',
+        code: `
+            CONST N = 3
+            DIM SHARED cells(N)
+            cells(N) = 8
+            total = 2
+            Show
+            SUB Show
+                SHARED total
+                PRINT cells(N) + total + N
+            END SUB
+        `,
+        shouldWork: true,
+        expectedOutput: ['13']
+    },
+    {
+        name: 'CONST keeps its value across GOTO, GOSUB and IF blocks',
+        code: `
+            IF 1 THEN
+                CONST Limit = 3
+            END IF
+            again:
+            i = i + 1
+            IF i < Limit THEN GOTO again
+            PRINT i
+            GOSUB report
+            END
+            report:
+            PRINT Limit
+            RETURN
+        `,
+        shouldWork: true,
+        expectedOutput: ['3', '3']
+    },
+    {
+        name: 'CONST keeps its value across GOTO inside a SUB',
+        code: `
+            Count
+            SUB Count
+                CONST Limit = 2
+                again:
+                i = i + 1
+                IF i < Limit THEN GOTO again
+                PRINT i
+            END SUB
+        `,
+        shouldWork: true,
+        expectedOutput: ['2']
+    },
+    {
+        name: 'CONST TRUE and FALSE replace the built-in ones',
+        code: `
+            CONST FALSE = 0, TRUE = NOT FALSE
+            PRINT TRUE
+            PRINT FALSE
+            Show
+            SUB Show
+                IF TRUE THEN PRINT "yes"
+            END SUB
+        `,
+        shouldWork: true,
+        expectedOutput: ['-1', '0', 'yes']
+    },
+    {
+        name: 'Assigning to a CONST is reported',
+        code: `
+            CONST N = 3
+            N = 4
+            PRINT N
+        `,
+        shouldWork: false,
+        expectedError: 'Cannot assign to constant "N"'
+    },
+    {
+        name: 'EXIT DEF outside a DEF FN block is reported',
+        code: `
+            SUB Leave
+                EXIT DEF
+            END SUB
+        `,
+        shouldWork: false,
+        expectedError: 'EXIT DEF used outside a DEF FN block'
+    },
+    {
+        name: 'Assigning to a CONST inside a SUB is reported',
+        code: `
+            CONST N = 3
+            Change
+            SUB Change
+                N = 4
+            END SUB
+        `,
+        shouldWork: false,
+        expectedError: 'Cannot assign to constant "N"'
+    },
+    {
+        name: 'Names ignore upper and lower case',
+        code: `
+            DIM Total
+            total = 3
+            PRINT TOTAL
+            CONST Limit = 7
+            PRINT LIMIT
+            SHOW 2
+            PRINT twice(4)
+            GOTO DONE
+            PRINT 0
+            done:
+            PRINT total
+            SUB Show (Value)
+                PRINT value
+            END SUB
+            FUNCTION Twice (n)
+                TWICE = N * 2
+            END FUNCTION
+        `,
+        shouldWork: true,
+        expectedOutput: ['3', '7', '2', '8', '3']
+    },
+    {
+        name: 'An array and a variable that differ in case stay apart',
+        code: `
+            score = 5
+            DIM Score(3)
+            Score(1) = 2
+            SCORE = score + 1
+            PRINT score
+            PRINT SCORE(1)
+            PRINT UBOUND(Score)
+        `,
+        shouldWork: true,
+        expectedOutput: ['6', '2', '3']
+    },
+    {
+        name: 'Unquoted DATA items keep their upper and lower case',
+        code: `
+            red = 1
+            READ a$, b$
+            PRINT a$
+            PRINT b$
+            DATA Red, RED
+        `,
+        shouldWork: true,
+        expectedOutput: ['Red', 'RED']
+    },
+    {
+        name: 'A variable may have the name of its TYPE',
+        code: `
+            TYPE Player
+                score AS INTEGER
+            END TYPE
+            DIM player AS Player
+            player.Score = 5
+            PRINT player.score
+        `,
+        shouldWork: true,
+        expectedOutput: ['5']
+    },
+    {
+        name: 'TYPE is known after GOTO, also when GOTO jumps over it',
+        code: `
+            GOTO start
+            TYPE Vec
+                x AS INTEGER
+            END TYPE
+            CONST N = 3
+            start:
+            DIM p AS Vec
+            p.x = N
+            PRINT p.x
+        `,
+        shouldWork: true,
+        expectedOutput: ['3']
+    },
+    {
+        name: 'CONST in a branch that does not run still has its value',
+        code: `
+            IF 0 THEN
+                CONST N = 3
+            END IF
+            PRINT N
+            Show
+            SUB Show
+                GOTO skip
+                CONST K = 4
+                skip:
+                PRINT K
+            END SUB
+        `,
+        shouldWork: true,
+        expectedOutput: ['3', '4']
+    },
+    {
+        name: 'JavaScript words are ordinary BASIC names',
+        code: `
+            new = 1
+            CONST class = 2
+            DIM var(2)
+            var(1) = 3
+            Number = 4
+            Math = 5
+            String$ = "s"
+            PRINT new + class + var(1) + Number + Math
+            PRINT SIN(0)
+            delete 6
+            PRINT typeof(1)
+            SUB delete (this)
+                PRINT this
+            END SUB
+            FUNCTION typeof (void)
+                typeof = void + 1
+            END FUNCTION
+        `,
+        shouldWork: true,
+        expectedOutput: ['15', '0', '6', '2']
+    },
+    {
+        name: 'DEF FN functions can be called',
+        code: `
+            CONST N = 2
+            k = 10
+            DEF FNA (x) = x * N + k
+            DEF FNHi$ (n$) = "hi " + n$
+            DEF FNK = k + 1
+            x = 7
+            PRINT FNA(3)
+            PRINT fna(x)
+            PRINT FNHi$("Bo")
+            PRINT FNK
+            PRINT x
+            GOSUB show
+            END
+            show:
+            PRINT FNA(1)
+            RETURN
+        `,
+        shouldWork: true,
+        expectedOutput: ['16', '24', 'hi Bo', '11', '7', '12']
+    },
+    {
+        name: 'FUNCTION without parameters is called without parentheses',
+        code: `
+            PRINT Five
+            x = Five + 1
+            PRINT x
+            Show
+            FUNCTION Five
+                Five = 5
+            END FUNCTION
+            SUB Show
+                PRINT five
+            END SUB
+        `,
+        shouldWork: true,
+        expectedOutput: ['5', '6', '5']
+    },
+    {
+        name: 'PRINT separates numbers instead of adding them',
+        code: `
+            PRINT 1; 2
+            PRINT 1; -2; 3
+            a = 4
+            PRINT a; a * 2; "x"; 5
+            PRINT "n"; 1
+        `,
+        shouldWork: true,
+        expectedOutput: ['1  2', '1 -2  3', '4  8x5', 'n1']
+    },
+    {
+        name: 'PRINT # separates numbers so that INPUT # can read them back',
+        code: `
+            OPEN "n.txt" FOR OUTPUT AS #1
+            PRINT #1, 1; 2
+            PRINT #1, "a"; 3
+            CLOSE #1
+            OPEN "n.txt" FOR INPUT AS #1
+            LINE INPUT #1, l$
+            LINE INPUT #1, m$
+            CLOSE #1
+            PRINT l$
+            PRINT m$
+        `,
+        shouldWork: true,
+        expectedOutput: ['1  2', 'a3']
+    },
+    {
+        name: 'LINE, CIRCLE and COLOR accept B, BF and left out arguments',
+        code: `
+            LINE (1, 2)-(3, 4), 5, BF
+            LINE (1, 2)-(3, 4), 5, b
+            LINE (1, 2)-(3, 4), , B
+            LINE (1, 2)-(3, 4), , BF
+            B = 9
+            LINE (1, 2)-(3, 4), B
+            CIRCLE (1, 2), 3, , 0, 1.5
+            COLOR , 1
+            COLOR 4
+        `,
+        shouldWork: true,
+        setup() {
+            const calls = [];
+            const record = (name) => (...args) => {
+                calls.push([name, ...args.map((arg) => arg === undefined ? 'none' : arg)].join(' '));
+            };
+            return {
+                calls,
+                runtimeOverrides: {
+                    line: record('line'),
+                    circle: record('circle'),
+                    color: record('color'),
+                },
+            };
+        },
+        verify(_result, /** @type {any} */ { calls }) {
+            const expected = [
+                'line 1 2 3 4 5 true true false false',
+                'line 1 2 3 4 5 true false false false',
+                'line 1 2 3 4 none true false false false',
+                'line 1 2 3 4 none true true false false',
+                'line 1 2 3 4 9 false false false false',
+                'circle 1 2 3 none false 0 1.5 none',
+                'color none 1',
+                'color 4 none',
+            ];
+            if (JSON.stringify(calls) !== JSON.stringify(expected)) {
+                throw new Error(`Unexpected drawing calls: ${JSON.stringify(calls)}`);
+            }
+        }
+    },
+    {
+        name: 'A TYPE variable passed to SUB and FUNCTION is shared with it',
+        code: `
+            TYPE Player
+                score AS INTEGER
+                tag AS STRING * 2
+            END TYPE
+            DIM p AS Player
+            DIM team(2) AS Player
+            p.score = 2
+            AddTo p, 3
+            PRINT p.score
+            AddTo team(1), 7
+            PRINT team(1).score
+            PRINT Twice(p)
+            SUB AddTo (who AS Player, n)
+                who.score = who.score + n
+            END SUB
+            FUNCTION Twice (who AS Player)
+                Twice = who.score * 2
+            END FUNCTION
+        `,
+        shouldWork: true,
+        expectedOutput: ['5', '7', '10']
+    },
+    {
+        name: 'DEF FN over several lines',
+        code: `
+            k = 10
+            DEF FNMax (a, b)
+                used = used + 1
+                FNMax = a
+                IF a > b THEN EXIT DEF
+                FNMax = b
+            END DEF
+            DEF FNSum (n)
+                t = 0
+                FOR i = 1 TO n
+                    t = t + i
+                NEXT i
+                FNSum = t + k
+            END DEF
+            DEF FNName$ (n$)
+                FNName$ = "<" + n$ + ">"
+            END DEF
+            a = 99
+            PRINT FNMax(3, 2)
+            PRINT FNMax(3, 8)
+            PRINT used
+            PRINT a
+            PRINT FNSum(4)
+            PRINT t
+            PRINT i
+            PRINT FNName$("x")
+        `,
+        shouldWork: true,
+        expectedOutput: ['3', '8', '2', '99', '20', '10', '5', '<x>']
+    },
+    {
+        name: '_RGB32 accepts grey, alpha and grey with alpha',
+        code: `
+            PRINT _RED32(_RGB32(17))
+            PRINT _ALPHA32(_RGB32(1, 2, 3, 128))
+            PRINT _ALPHA32(_RGB32(1, 64))
+            PRINT _BLUE32(_RGB32(9, 64))
+            PRINT _ALPHA32(_RGB32(1, 2, 3))
+        `,
+        shouldWork: true,
+        expectedOutput: ['17', '128', '64', '9', '255']
     }
 ];
 
@@ -2324,6 +2806,10 @@ async function testVariableDeclaration() {
                 const { code, output } = result;
                 generatedCode = code;
 
+                if (test.expectedError) {
+                    throw new Error(`Expected error ${test.expectedError}, but it ran`);
+                }
+
                 if (test.expectedOutput) {
                     const actual = JSON.stringify(output);
                     const expected = JSON.stringify(test.expectedOutput);
@@ -2340,6 +2826,11 @@ async function testVariableDeclaration() {
                 passed++;
                 
             } catch (evalError) {
+                if (test.expectedError && evalError.message.includes(`${test.expectedError}.`)) {
+                    console.log(`✅ ${test.name}`);
+                    passed++;
+                    continue;
+                }
                 if (evalError.message.includes('is not defined')) {
                     console.log(`❌ ${test.name}`);
                     console.log(`   Error: ${evalError.message}`);

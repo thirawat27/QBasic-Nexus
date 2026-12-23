@@ -240,13 +240,10 @@ _parseStatement() {
     }
 
     if (token.type === TokenType.IDENTIFIER) {
-      const next = this.tokens[this.pos + 1];
-      if (next?.type === TokenType.PUNCTUATION && next?.value === ':') {
-        return this._parseLabel();
-      }
+      if (this._isLabelAt(this.pos)) return this._parseLabel();
       // `DrawBoard 3, "x"` calls a SUB without CALL, as QBasic allows.
       if (this._isImplicitSubCall()) {
-        return this._parseCall();
+        return this._parseCall({ implicit: true });
       }
       return this._parseAssignment();
     }
@@ -292,7 +289,10 @@ _parseStatement() {
         const declared = this._getTypeMetadata(typeSpec, false);
         if (
           declared &&
-          (declared.kind === 'scalar' || declared.kind === 'string' || declared.kind === 'fixedString')
+          (declared.kind === 'scalar' ||
+            declared.kind === 'string' ||
+            declared.kind === 'fixedString' ||
+            declared.kind === 'type')
         ) {
           metadata = declared;
         }
@@ -725,7 +725,7 @@ _parseSub() {
           : null);
       if (metadata) {
         this._setVarMetadata(a, metadata);
-        if (metadata.kind === 'array') return;
+        if (metadata.kind === 'array' || metadata.kind === 'type') return;
         this._emit(
           `${argStorageNames[index]} = _coerceTypedValue(${this._metadataToRuntimeLiteral(metadata)}, ${argStorageNames[index]});`,
         );
@@ -760,7 +760,7 @@ _parseFunction() {
           : null);
       if (metadata) {
         this._setVarMetadata(a, metadata);
-        if (metadata.kind === 'array') return;
+        if (metadata.kind === 'array' || metadata.kind === 'type') return;
         this._emit(
           `${argStorageNames[index]} = _coerceTypedValue(${this._metadataToRuntimeLiteral(metadata)}, ${argStorageNames[index]});`,
         );
@@ -879,31 +879,39 @@ _parseSndRaw() {
   },
 
 _parseDefFn() {
-    // DEF FNname(params) = expression
+    const header = this._parseDefFnHeader();
+    if (header) this._parseDefFnExpression(header);
+  },
+
+  /** `DEF FNname(params)`, up to the `=` or the end of the line. */
+  _parseDefFnHeader() {
     // Skip FN keyword if present
     this._matchKw('FN');
     const id = this._consume(TokenType.IDENTIFIER);
-    if (!id) return;
+    if (!id) return null;
 
-    const name = `FN${id.value}`;
+    // `DEF FNA(x)` reaches us as one name, `DEF FN A(x)` as two.
+    const name = /^FN/i.test(id.value) ? id.value : `FN${id.value}`;
     const storageName = this._resolveStorageName(name);
-    let args = [];
+    const params = this._parseProcedureParameterList();
+    const args = params.map((param) => param.name);
+    const argStorageNames = args.map((argName) => this._plainStorageName(argName));
+    return { name, storageName, params, args, argStorageNames };
+  },
 
-    if (this._matchPunc('(')) {
-      if (!this._matchPunc(')')) {
-        do {
-          const arg = this._consume(TokenType.IDENTIFIER);
-          if (arg) args.push(arg.value);
-        } while (this._matchPunc(','));
-        this._matchPunc(')');
-      }
-    }
-    const argStorageNames = args.map((argName) => this._resolveStorageName(argName));
-
+  /** `= expression` of a DEF FN on one line. */
+  _parseDefFnExpression({ storageName, args, argStorageNames }) {
     this._consumeOp('=');
+    // Like a label, the expression sees the variables around it.
+    this._enterScope('label');
+    args.forEach((argName, index) => {
+      this._addVar(argName);
+      this._setStorageOverride(argName, argStorageNames[index]);
+    });
     const expr = this._parseExpr();
+    this._exitScope();
 
-    this._emit(`const ${storageName} = async (${argStorageNames.join(', ')}) => ${expr};`);
+    this._emitDeclaration(`var ${storageName} = async (${argStorageNames.join(', ')}) => ${expr};`);
   },
 
 _parseDefSeg() {
@@ -976,8 +984,7 @@ _parseLprint() {
         parts.push(this._parseExpr());
       }
     }
-    const content = parts.length > 0 ? parts.join(' + ') : '""';
-    this._emit(`console.log(${content}); // LPRINT`);
+    this._emit(`console.log(_printItems(${parts.join(', ')})); // LPRINT`);
   },
 
 _parseWrite() {

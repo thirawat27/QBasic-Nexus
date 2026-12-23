@@ -12,12 +12,11 @@ _parseLocate() {
   },
 
 _parseColor() {
-    const fg = this._parseExpr();
-    let bg = '-1'; // -1 means no change
+    // A colour that is left out does not change.
+    const fg = this._parseOptionalExpr();
+    let bg = 'undefined';
     if (this._matchPunc(',')) {
-      if (!this._isStmtEnd()) {
-        bg = this._parseExpr();
-      }
+      bg = this._parseOptionalExpr();
     }
     this._emit(`_color(${fg}, ${bg});`);
   },
@@ -87,7 +86,7 @@ _parseCircle() {
 
     let color = 'undefined';
     if (this._matchPunc(',')) {
-      color = this._parseExpr();
+      color = this._parseOptionalExpr();
     }
 
     // Handle arc angles if present (start, end, aspect)
@@ -97,9 +96,9 @@ _parseCircle() {
     let _aspect = 'undefined';
 
     if (this._matchPunc(',')) {
-      _startAngle = this._parseExpr();
+      _startAngle = this._parseOptionalExpr();
       if (this._matchPunc(',')) {
-        _endAngle = this._parseExpr();
+        _endAngle = this._parseOptionalExpr();
         if (this._matchPunc(',')) {
           _aspect = this._parseExpr();
         }
@@ -290,7 +289,7 @@ _parseView() {
       let fill = 'undefined',
         border = 'undefined';
       if (this._matchPunc(',')) {
-        if (!this._isStmtEnd()) fill = this._parseExpr();
+        fill = this._parseOptionalExpr();
         if (this._matchPunc(',')) border = this._parseExpr();
       }
       this._emit(`_view(${x1}, ${y1}, ${x2}, ${y2}, ${fill}, ${border});`);

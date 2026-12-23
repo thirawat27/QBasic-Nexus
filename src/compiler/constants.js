@@ -206,8 +206,8 @@ const BUILTIN_FUNCS = Object.freeze({
     'CHR$': 'String.fromCharCode',
     'VAL': '_val',
     'STR$': '(n => n >= 0 ? " " + String(n) : String(n))',
-    'HEX$': '(n => Math.abs(Math.floor(n)).toString(16).toUpperCase())',
-    'OCT$': '(n => Math.abs(Math.floor(n)).toString(8))',
+    'HEX$': '(n => _qbDigits(n, 16))',
+    'OCT$': '(n => _qbDigits(n, 8))',
     
     'LEFT$': '((s, n) => String(s).slice(0, Math.max(0, n)))',
     'RIGHT$': '((s, n) => { s = String(s); return n >= s.length ? s : s.slice(-n); })',
@@ -223,7 +223,7 @@ const BUILTIN_FUNCS = Object.freeze({
     '_INSTRREV': '((s, find, start) => { s = String(s); return start === undefined ? s.lastIndexOf(find) + 1 : s.lastIndexOf(find, start - 1) + 1; })',
     
     'SPACE$': '(n => " ".repeat(Math.max(0, Math.floor(n))))',
-    'STRING$': '((n, c) => { const ch = typeof c === "string" ? c : String.fromCharCode(c); return ch.repeat(Math.max(0, Math.floor(n))); })',
+    'STRING$': '((n, c) => { const ch = typeof c === "string" ? c.charAt(0) : String.fromCharCode(c); return ch.repeat(Math.max(0, Math.floor(n))); })',
     'SPC': '(n => "\\x01S" + Math.max(0, Math.floor(n)) + "\\x01")',
     'TAB': '(n => "\\x01T" + Math.max(1, Math.floor(n)) + "\\x01")',
     
@@ -249,7 +249,7 @@ const BUILTIN_FUNCS = Object.freeze({
     '_G2D': '(g => g * 9 / 10)',
     '_R2G': '(r => r * 200 / Math.PI)',
     '_G2R': '(g => g * Math.PI / 200)',
-    '_ROUND': '((n, places) => { if (places === undefined) return Math.round(n); const f = Math.pow(10, places); return Math.round(n * f) / f; })',
+    '_ROUND': '((n, places) => { if (places === undefined) return _qbBankersRound(n); const f = Math.pow(10, places); return Math.round(n * f) / f; })',
     '_CEIL': 'Math.ceil',
     '_ATAN2': 'Math.atan2',
     '_ASIN': 'Math.asin',
@@ -293,6 +293,7 @@ const BUILTIN_FUNCS = Object.freeze({
     'EOF': '_eof',
     'LOF': '_lof',
     'LOC': '_loc',
+    'SEEK': '_seekPosition',
     
     // ========== QB64 System ==========
     '_FILEEXISTS': '_fileexists',
@@ -326,7 +327,8 @@ const BUILTIN_FUNCS = Object.freeze({
     // ========== Color Functions (QB64) ==========
     '_RGB': '((r, g, b) => (255 << 24) | (r << 16) | (g << 8) | b)',
     '_RGBA': '((r, g, b, a) => (a << 24) | (r << 16) | (g << 8) | b)',
-    '_RGB32': '((r, g, b) => (255 << 24) | (r << 16) | (g << 8) | b)',
+    // _RGB32(grey), _RGB32(grey, alpha), _RGB32(r, g, b) or _RGB32(r, g, b, alpha)
+    '_RGB32': '((r, g, b, a) => { if (b === undefined) { a = g; g = b = r; } return ((a === undefined ? 255 : a) << 24) | (r << 16) | (g << 8) | b; })',
     '_RGBA32': '((r, g, b, a) => (a << 24) | (r << 16) | (g << 8) | b)',
     '_RED': '(c => (c >> 16) & 0xFF)',
     '_GREEN': '(c => (c >> 8) & 0xFF)',

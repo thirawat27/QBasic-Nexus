@@ -17,6 +17,17 @@ const NUMERIC_TYPES = new Set([
   '_MEM',
 ]);
 
+// Type suffixes of two or three characters.
+const LONG_SUFFIX_TYPES = {
+  '~%': 'UNSIGNED INTEGER',
+  '~&': 'UNSIGNED LONG',
+  '%%': '_BYTE',
+  '~%%': 'UNSIGNED BYTE',
+  '&&': '_INTEGER64',
+  '~&&': 'UNSIGNED INTEGER64',
+  '##': 'DOUBLE',
+};
+
 module.exports = {
 _parseDim(options = {}) {
     let isShared = Boolean(options.forceShared);
@@ -58,16 +69,19 @@ _parseDim(options = {}) {
   },
 
 _parseConst() {
-    const id = this._consume(TokenType.IDENTIFIER);
-    if (!id) return;
-    const storageName = this._resolveStorageName(id.value);
-    this._consumeOp('=');
-    const val = this._parseExpr();
-    this._emit(`const ${storageName} = ${val};`);
+    do {
+      const id = this._consume(TokenType.IDENTIFIER);
+      if (!id) return;
+
+      this._consumeOp('=');
+      const val = this._parseExpr();
+      this._addConst(id.value);
+      this._emitDeclaration(`var ${this._resolveStorageName(id.value)} = ${val};`);
+    } while (this._matchPunc(','));
   },
 
 _parseRedim() {
-    const preserve = this._matchKw('PRESERVE');
+    const preserve = this._matchKw('PRESERVE') || this._matchWord('_PRESERVE');
     let isShared = false;
     if (this._matchKw('SHARED')) {
       isShared = true;
@@ -119,7 +133,8 @@ _parseRedim() {
   },
 
 _parseType() {
-    const id = this._consume(TokenType.IDENTIFIER);
+    // `TYPE Point`: the name may also be the name of a function.
+    const id = this._consumeNameToken();
     if (!id) return;
 
     const typeName = id.value;
@@ -169,8 +184,8 @@ _parseType() {
 
     this.typeDefinitions.set(String(typeName).toUpperCase(), typeDefinition);
 
-    this._emit(
-      `const ${typeName} = _defineType("${typeName}", { ${fieldSpec} });`,
+    this._emitDeclaration(
+      `var ${this._typeStorageName(typeName)} = _defineType("${typeName}", { ${fieldSpec} });`,
     );
   },
 
@@ -178,7 +193,13 @@ _parseErase() {
     do {
       const id = this._consume(TokenType.IDENTIFIER);
       if (!id) break;
-      this._emit(`${this._resolveStorageName(id.value)} = _eraseArray(${this._resolveStorageName(id.value)});`);
+      const storageName = this._resolveStorageName(id.value);
+      const element = this._getVarMetadata(id.value)?.element;
+      const initial =
+        element && element.kind !== 'scalar'
+          ? `, () => ${this._initializerForMetadata(element, '""')}`
+          : '';
+      this._emit(`${storageName} = _eraseArray(${storageName}${initial});`);
     } while (this._matchPunc(','));
   },
 
@@ -344,6 +365,15 @@ _parseDeclaredTypeSpec(name) {
     const typeName = typeToken.value;
     const upperType = typeName.toUpperCase();
 
+    // `_UNSIGNED LONG`
+    if (upperType === '_UNSIGNED' && this._check(TokenType.KEYWORD)) {
+      const unsignedType = this._peek().value;
+      if (['INTEGER', 'LONG', '_BYTE', '_INTEGER64'].includes(unsignedType)) {
+        this._advance();
+        return { kind: 'scalar', typeName: `UNSIGNED ${unsignedType.replace(/^_/, '')}` };
+      }
+    }
+
     if (upperType === 'STRING' && this._matchOp('*')) {
       return {
         kind: 'fixedString',
@@ -379,6 +409,10 @@ _defaultTypeSpec(name) {
         kind: 'string',
         typeName: 'STRING',
       };
+    }
+    const longSuffix = /(?:~?(?:&&|%%)|~[%&]|##)$/.exec(variableName);
+    if (longSuffix) {
+      return { kind: 'scalar', typeName: LONG_SUFFIX_TYPES[longSuffix[0]] };
     }
     if (variableName.endsWith('%')) {
       return {
@@ -440,7 +474,9 @@ _getTypeInitializer(typeSpec, forArray = false) {
       case 'string':
         return '""';
       case 'type':
-        return forArray ? `() => ${typeSpec.typeName}()` : `${typeSpec.typeName}()`;
+        return forArray
+          ? `() => ${this._typeStorageName(typeSpec.typeName)}()`
+          : `${this._typeStorageName(typeSpec.typeName)}()`;
       default:
         return '0';
     }

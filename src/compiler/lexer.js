@@ -41,11 +41,23 @@ function normalise(source) {
 // is preserved. Group index → token class; no per-token object is created.
 //
 // Rule order (group number):
-//   1 WS   2 NEWLINE   3 COMMENT   4 HEX   5 NUMBER
+//   1 WS   2 NEWLINE   3 COMMENT   4 HEX (&H, &O, &B)   5 NUMBER
 //   6 STRING   7 IDENT   8 OPERATOR   9 PUNCTUATION   10 UNKNOWN
 // ─────────────────────────────────────────────────────────────────────────────
 const SCAN_RE =
-  /([ \t]+)|(\r?\n)|((?:'|(?:[Rr][Ee][Mm](?=[ \t\n]|$)))[^\n]*)|(&[Hh][0-9A-Fa-f]+)|(\d+(?:\.\d*)?(?:[eE][+-]?\d+)?[#!&%]?|\.\d+[#!&%]?)|("(?:[^"\n]|"")*"?)|([A-Za-z_][A-Za-z0-9_]*[$%&!#]?)|(<=|>=|<>|[+\-*/^=<>\\])|([(),;:#.])|([^\s])/y;
+  /([ \t]+)|(\r?\n)|((?:'|(?:[Rr][Ee][Mm](?=[ \t\n]|$)))[^\n]*)|(&(?:[Hh][0-9A-Fa-f]+|[Oo][0-7]+|[Bb][01]+)(?:~?(?:&&|%%|&|%))?)|((?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?(?:##|~?(?:&&|%%|&|%)|[#!])?)|("(?:[^"\n]|"")*"?)|([A-Za-z_][A-Za-z0-9_]*(?:~?(?:&&|%%|&|%)|##|[$!#])?)|(<=|>=|<>|[+\-*/^=<>\\])|([(),;:#.])|([^\s])/y;
+
+// One DATA item: a quoted text, or everything up to a comma, colon or comment.
+const DATA_ITEM_RE = /([ \t]*)("[^"\n]*"?|[^,:'\r\n]*?)[ \t]*(?=[,:'\r\n]|$|(?<=")[^\n])/y;
+const DATA_NUMBER_RE =
+  /^(?:&([HOB])([0-9A-F]+)|([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[ED]([+-]?\d+))?)(?:[~%&!#]*)$/i;
+
+/** The value of a DATA_NUMBER_RE match, as JavaScript writes it. */
+function dataNumber(match) {
+  const [, base, digits, mantissa, exponent] = match;
+  if (base) return String(parseInt(digits, { H: 16, O: 8, B: 2 }[base.toUpperCase()]) || 0);
+  return exponent ? `${mantissa}e${exponent}` : mantissa;
+}
 
 // Word right after a line-leading `$` (metacommand name).
 const METACOMMAND_RE = /([A-Za-z][A-Za-z0-9_]*)/y;
@@ -261,10 +273,10 @@ class Lexer {
           break;
 
         case RULE_HEX: {
-          // Convert &Hxx → decimal string
+          // Convert &Hxx, &Oxx and &Bxx → decimal string
           type = TokenType.NUMBER;
-          const hexDigits = raw.slice(2); // strip &H
-          value = String(parseInt(hexDigits, 16) || 0);
+          const radix = { H: 16, O: 8, B: 2 }[raw[1].toUpperCase()];
+          value = String(parseInt(raw.slice(2), radix) || 0);
           break;
         }
 
@@ -306,6 +318,31 @@ class Lexer {
       // Grow array only when needed (rare)
       if (count >= tokens.length) tokens.length = count * 2;
       tokens[count++] = TokenPool.acquire(type, value, startLine, startCol);
+
+      if (type === TokenType.KEYWORD && value === 'DATA') {
+        // DATA items are raw text up to the next comma, not BASIC tokens.
+        for (;;) {
+          DATA_ITEM_RE.lastIndex = pos;
+          const item = DATA_ITEM_RE.exec(src);
+          const text = item[2];
+          const itemCol = col + item[1].length;
+          const number = DATA_NUMBER_RE.exec(text);
+          tokens[count++] = number
+            ? TokenPool.acquire(TokenType.NUMBER, dataNumber(number), line, itemCol)
+            : TokenPool.acquire(
+              TokenType.STRING,
+              text.startsWith('"') ? text.replace(/^"|"$/g, '') : text,
+              line,
+              itemCol,
+            );
+          pos += item[0].length;
+          col += item[0].length;
+          if (src[pos] !== ',') break;
+          tokens[count++] = TokenPool.acquire(TokenType.PUNCTUATION, ',', line, col);
+          pos++;
+          col++;
+        }
+      }
     }
 
     // Append EOF sentinel at the final scan position.

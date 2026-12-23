@@ -117,7 +117,9 @@ function findTypos(
         const word = head[2];
         const rest = text.slice(head[0].length);
         const isAssignment = /^\s*(?:\([^)]*\))?\s*(?:\.[\w.]+)?\s*=/.test(rest);
-        if (!isAssignment && !known(word)) {
+        // `total AS LONG` declares a field of a TYPE.
+        const isField = /^\s+AS\s/i.test(rest);
+        if (!isAssignment && !isField && !known(word)) {
           const suggestion = suggestName(word, statementCandidates);
           if (suggestion) {
             const start = offset + head[0].length - word.length;

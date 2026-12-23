@@ -81,11 +81,12 @@
             append(text, fg, bg) {
               const value = text == null ? '' : String(text);
               if (!value) return this.stats();
-              const normalizedFg = (Number.isFinite(Number(fg)) ? Math.trunc(Number(fg)) : 0) & 15;
+              const fgNumber = Number.isFinite(Number(fg)) ? Math.trunc(Number(fg)) : 0;
+              const normalizedFg = fgNumber > 255 ? fgNumber : fgNumber & 15;
               const bgNumber = Number(bg);
               const normalizedBg =
                 Number.isFinite(bgNumber) && bgNumber >= 0
-                  ? Math.trunc(bgNumber) & 7
+                  ? bgNumber > 255 ? Math.trunc(bgNumber) : Math.trunc(bgNumber) & 7
                   : 0;
               const lastRun = runs[runs.length - 1];
               if (lastRun && lastRun.fg === normalizedFg && lastRun.bg === normalizedBg) {
@@ -310,6 +311,30 @@
     '#FFFFFF',
   ]);
   const COLORS = [...DEFAULT_COLORS];
+
+  /**
+   * Colour number of a QBasic colour argument: 0-255 is wrapped into the
+   * palette, anything else is a 32-bit colour from _RGB32 (negative when it
+   * was stored in a LONG) and comes back as an unsigned number.
+   */
+  function _colorNumber(value, paletteSize = 16) {
+    const number = Math.trunc(Number(value) || 0);
+    return number >= 0 && number <= 255 ? number % paletteSize : number >>> 0;
+  }
+
+  /** CSS colour of a QBasic colour argument, or of COLOR when it is left out. */
+  function _cssColor(value = fgColor, paletteSize = 16) {
+    const number = _colorNumber(value, paletteSize);
+    if (number <= 255) return COLORS[number];
+    const alpha = number >>> 24;
+    if (alpha === 255) return '#' + (number & 0xffffff).toString(16).padStart(6, '0');
+    return `rgba(${(number >>> 16) & 255}, ${(number >>> 8) & 255}, ${number & 255}, ${Math.round((alpha / 255) * 1000) / 1000})`;
+  }
+
+  /** Text glows except in the dark palette colours and see-through colours. */
+  function _hasGlow(number) {
+    return number > 0 && number !== 8 && (number <= 255 || number >>> 24 === 255);
+  }
 
   // =========================================================================
   // OBJECT POOLING - Reduce GC pressure with memory limits
@@ -809,19 +834,18 @@
     const span = SpanPool.acquire();
     span.textContent = text;
 
-    const colorIndex = fg & 15;
-    const color = COLORS[colorIndex];
+    const color = _cssColor(fg);
     span.style.color = color;
 
     // Apply lightweight glow (skip for black/dark colors)
-    if (colorIndex > 0 && colorIndex !== 8) {
+    if (_hasGlow(fg)) {
       span.style.textShadow = _getGlowStyle(color);
     } else {
       span.style.textShadow = '';
     }
 
     if (bg > 0) {
-      span.style.backgroundColor = COLORS[bg & 7];
+      span.style.backgroundColor = _cssColor(bg, 8);
     } else {
       span.style.backgroundColor = '';
     }
@@ -986,10 +1010,10 @@
   }
 
   function color(fg, bg) {
-    if (fg !== undefined) fgColor = fg % 16;
+    if (fg !== undefined) fgColor = _colorNumber(fg);
     const numericBg = Number(bg);
-    if (bg !== undefined && Number.isFinite(numericBg) && numericBg >= 0) {
-      bgColor = Math.trunc(numericBg) % 8;
+    if (bg !== undefined && Number.isFinite(numericBg)) {
+      bgColor = _colorNumber(numericBg, 8);
     }
   }
 
@@ -1213,7 +1237,8 @@
     }
   }
 
-  async function vfsInputToken(filenum) {
+  /** Reads one INPUT # item; a number also ends at a space. */
+  async function vfsInputToken(filenum, isNumber = false) {
     const fh = fileHandles[filenum];
     if (!fh) return '';
     assertFileReadable(fh);
@@ -1248,7 +1273,7 @@
     const start = fh.position;
     while (fh.position < fh.content.length) {
       const ch = fh.content[fh.position];
-      if (ch === ',' || ch === '\r' || ch === '\n') break;
+      if (ch === ',' || ch === '\r' || ch === '\n' || (isNumber && ch === ' ')) break;
       fh.position++;
     }
 
@@ -1485,7 +1510,7 @@
     const absY = isStep ? lastY + y : y;
 
     // Bitwise AND is faster than modulo for powers of 2
-    ctx.fillStyle = c !== undefined ? COLORS[c & 15] : COLORS[fgColor];
+    ctx.fillStyle = _cssColor(c);
     ctx.fillRect(absX | 0, absY | 0, 1, 1); // Bitwise OR 0 for fast floor
     lastX = absX;
     lastY = absY;
@@ -1498,7 +1523,7 @@
     const absY = isStep ? lastY + y : y;
 
     // If color omitted, use background (0 usually)
-    ctx.fillStyle = c !== undefined ? COLORS[c & 15] : COLORS[0];
+    ctx.fillStyle = _cssColor(c === undefined ? 0 : c);
     ctx.fillRect(absX | 0, absY | 0, 1, 1);
     lastX = absX;
     lastY = absY;
@@ -1556,10 +1581,124 @@
     return bestIndex;
   }
 
+  // Shapes are plotted as whole pixels, as in QBasic. The canvas's own strokes
+  // are smoothed, so no pixel has the exact colour and PAINT leaks through.
+
+  /** Plots a line, joining the pixels of a row or column into one rectangle. */
+  function _plotLine(x1, y1, x2, y2, cssColor) {
+    const clipped = _clipLine(x1, y1, x2, y2);
+    if (!clipped) return;
+    const [startX, startY, endX, endY] = clipped.map(Math.round);
+    const steep = Math.abs(endY - startY) > Math.abs(endX - startX);
+    const [from, to, crossFrom, crossTo] = steep
+      ? [startY, endY, startX, endX]
+      : [startX, endX, startY, endY];
+    const step = from <= to ? 1 : -1;
+    const slope = from === to ? 0 : (crossTo - crossFrom) / (to - from);
+    ctx.fillStyle = cssColor;
+
+    let runStart = from;
+    let runCross = crossFrom;
+    for (let main = from; main !== to + step; main += step) {
+      const next = main + step;
+      const nextCross = Math.round(crossFrom + (next - from) * slope);
+      if (main !== to && nextCross === runCross) continue;
+      const low = Math.min(runStart, main);
+      const length = Math.abs(main - runStart) + 1;
+      if (steep) ctx.fillRect(runCross, low, 1, length);
+      else ctx.fillRect(low, runCross, length, 1);
+      runStart = next;
+      runCross = nextCross;
+    }
+  }
+
+  /** Cuts a line to the canvas; null when it is outside or not a number. */
+  function _clipLine(x1, y1, x2, y2) {
+    if (![x1, y1, x2, y2].every((value) => Number.isFinite(Number(value)))) return null;
+    const startX = Number(x1);
+    const startY = Number(y1);
+    const dx = x2 - startX;
+    const dy = y2 - startY;
+    let from = 0;
+    let to = 1;
+    for (const [delta, distance] of [
+      [-dx, startX + 1],
+      [dx, canvas.width - startX],
+      [-dy, startY + 1],
+      [dy, canvas.height - startY],
+    ]) {
+      if (delta === 0) {
+        if (distance < 0) return null;
+      } else if (delta < 0) {
+        from = Math.max(from, distance / delta);
+      } else {
+        to = Math.min(to, distance / delta);
+      }
+    }
+    if (from > to) return null;
+    return [startX + dx * from, startY + dy * from, startX + dx * to, startY + dy * to];
+  }
+
+  /** Plots a circle or ellipse; `isInArc` picks the part of an arc. */
+  function _plotEllipse(centerX, centerY, radiusX, radiusY, isInArc, cssColor) {
+    const plotted = new Set();
+    const isOpaque = cssColor.startsWith('#');
+    ctx.fillStyle = cssColor;
+
+    const fillRun = (isRow, from, cross, length) => {
+      if (isOpaque) {
+        if (isRow) ctx.fillRect(from, cross, length, 1);
+        else ctx.fillRect(cross, from, 1, length);
+        return;
+      }
+      // See-through colours must not add up where two runs meet.
+      for (let main = from; main < from + length; main++) {
+        const key = isRow ? `${main},${cross}` : `${cross},${main}`;
+        if (plotted.has(key)) continue;
+        plotted.add(key);
+        if (isRow) ctx.fillRect(main, cross, 1, 1);
+        else ctx.fillRect(cross, main, 1, 1);
+      }
+    };
+
+    // Follow the curve column by column where it is flat and row by row where
+    // it is steep, so that the outline has no gaps.
+    const diagonal = Math.hypot(radiusX, radiusY) || 1;
+    for (const isRow of [true, false]) {
+      const [center, crossCenter, radius, crossRadius, size] = isRow
+        ? [centerX, centerY, radiusX, radiusY, canvas.width]
+        : [centerY, centerX, radiusY, radiusX, canvas.height];
+      const reach = Math.min(radius, (radius * radius) / diagonal + 1);
+      const first = Math.max(0, Math.ceil(center - reach));
+      const last = Math.min(size - 1, Math.floor(center + reach));
+
+      for (const side of [-1, 1]) {
+        let runStart = first;
+        let runCross = null;
+        for (let main = first; main <= last + 1; main++) {
+          let cross = null;
+          if (main <= last) {
+            const offset = main - center;
+            const crossOffset = radius
+              ? side * crossRadius * Math.sqrt(Math.max(0, 1 - (offset / radius) ** 2))
+              : 0;
+            if (isRow ? isInArc(offset, crossOffset) : isInArc(crossOffset, offset)) {
+              cross = Math.round(crossCenter + crossOffset);
+            }
+          }
+          if (cross === runCross) continue;
+          if (runCross !== null) fillRun(isRow, runStart, runCross, main - runStart);
+          runStart = main;
+          runCross = cross;
+        }
+      }
+    }
+  }
+
   function _line(x1, y1, x2, y2, c, box, fill, step1, step2) {
     if (!ctx) return;
 
-    const colorVal = c !== undefined ? COLORS[c & 15] : COLORS[fgColor];
+    const colorVal = _cssColor(c);
 
     // Handle optional start point and STEP
     let startX = x1 ?? lastX;
@@ -1576,22 +1715,22 @@
     let endY = step2 ? startY + y2 : y2;
 
     if (box) {
-      const w = endX - startX;
-      const h = endY - startY;
+      const left = Math.round(Math.min(startX, endX));
+      const top = Math.round(Math.min(startY, endY));
+      const w = Math.round(Math.max(startX, endX)) - left + 1;
+      const h = Math.round(Math.max(startY, endY)) - top + 1;
 
-      if (fill) {
-        ctx.fillStyle = colorVal;
-        ctx.fillRect(startX, startY, w, h);
+      ctx.fillStyle = colorVal;
+      if (fill || w <= 2 || h <= 2) {
+        ctx.fillRect(left, top, w, h);
       } else {
-        ctx.strokeStyle = colorVal;
-        ctx.strokeRect(startX, startY, w, h);
+        ctx.fillRect(left, top, w, 1);
+        ctx.fillRect(left, top + h - 1, w, 1);
+        ctx.fillRect(left, top + 1, 1, h - 2);
+        ctx.fillRect(left + w - 1, top + 1, 1, h - 2);
       }
     } else {
-      ctx.strokeStyle = colorVal;
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(endX, endY);
-      ctx.stroke();
+      _plotLine(startX, startY, endX, endY, colorVal);
     }
 
     lastX = endX;
@@ -1605,56 +1744,33 @@
     const centerX = isStep ? lastX + x : x;
     const centerY = isStep ? lastY + y : y;
 
-    const colorVal = c !== undefined ? COLORS[c & 15] : COLORS[fgColor];
-    ctx.strokeStyle = colorVal;
-
-    // Convert QBasic angles (radians, 0=right, counter-clockwise) to Canvas angles
-    // QBasic uses negative angles for partial arcs
-    let start = 0;
-    let end = 2 * Math.PI;
-    let useArc = false;
-
-    if (startAngle !== undefined && startAngle !== 'undefined') {
-      start = -parseFloat(startAngle); // QBasic angles are negative for arcs
-      useArc = true;
-    }
-    if (endAngle !== undefined && endAngle !== 'undefined') {
-      end = -parseFloat(endAngle);
-      useArc = true;
-    }
+    const colorVal = _cssColor(c);
+    const isGiven = (value) => value !== undefined && value !== 'undefined';
 
     // Aspect ratio handling (stretch circle into ellipse)
-    const aspectRatio =
-      aspect !== undefined && aspect !== 'undefined' ? parseFloat(aspect) : 1;
+    const aspectRatio = isGiven(aspect) ? parseFloat(aspect) : 1;
+    const radiusX = Number(r);
+    const radiusY = aspectRatio > 0 ? radiusX * aspectRatio : radiusX;
+    if (radiusX < 0) throw new RangeError('Illegal function call');
 
-    ctx.save();
-    ctx.beginPath();
+    // Angles are radians, 0 = right, and arcs run counter-clockwise from start
+    // to end. A negative angle also draws a line from that end to the centre.
+    const FULL_TURN = 2 * Math.PI;
+    const start = isGiven(startAngle) ? parseFloat(startAngle) : 0;
+    const end = isGiven(endAngle) ? parseFloat(endAngle) : FULL_TURN;
+    let span = Math.abs(end) - Math.abs(start);
+    if (span < 0) span += FULL_TURN;
+    const isInArc = (dx, dy) => {
+      if (span >= FULL_TURN) return true;
+      const angle = Math.atan2(-dy / (radiusY || 1), dx / (radiusX || 1)) - Math.abs(start);
+      return angle - FULL_TURN * Math.floor(angle / FULL_TURN) <= span;
+    };
 
-    if (aspectRatio !== 1 && aspectRatio > 0) {
-      // Draw ellipse using scale transform
-      ctx.translate(centerX, centerY);
-      ctx.scale(1, aspectRatio);
-      ctx.arc(
-        0,
-        0,
-        r,
-        useArc ? start : 0,
-        useArc ? end : 2 * Math.PI,
-        start > end,
-      );
-      ctx.restore();
-      ctx.stroke();
-    } else {
-      ctx.arc(
-        centerX,
-        centerY,
-        r,
-        useArc ? start : 0,
-        useArc ? end : 2 * Math.PI,
-        start > end,
-      );
-      ctx.stroke();
-      ctx.restore();
+    _plotEllipse(centerX, centerY, radiusX, radiusY, isInArc, colorVal);
+    for (const angle of span < FULL_TURN ? [start, end] : []) {
+      const dx = radiusX * Math.cos(Math.abs(angle));
+      const dy = -radiusY * Math.sin(Math.abs(angle));
+      if (angle < 0) _plotLine(centerX, centerY, centerX + dx, centerY + dy, colorVal);
     }
 
     lastX = centerX;
@@ -1739,10 +1855,10 @@
         const promptSpan = document.createElement('span');
         promptSpan.className = 'prompt';
         promptSpan.textContent = promptParts.inlineText;
-        promptSpan.style.color = COLORS[fgColor];
+        promptSpan.style.color = _cssColor();
         // Apply color-matched glow
-        if (fgColor > 0 && fgColor !== 8) {
-          promptSpan.style.textShadow = `0 0 4px ${COLORS[fgColor]}88, 0 0 8px ${COLORS[fgColor]}44`;
+        if (_hasGlow(fgColor)) {
+          promptSpan.style.textShadow = `0 0 4px ${_cssColor()}88, 0 0 8px ${_cssColor()}44`;
         }
         inputLine.appendChild(promptSpan);
       }
@@ -1750,10 +1866,10 @@
       const inputEl = document.createElement('input');
       inputEl.type = 'text';
       inputEl.className = 'cmd-input';
-      inputEl.style.color = COLORS[fgColor];
+      inputEl.style.color = _cssColor();
       // Apply color-matched glow to input
-      if (fgColor > 0 && fgColor !== 8) {
-        inputEl.style.textShadow = `0 0 4px ${COLORS[fgColor]}88, 0 0 8px ${COLORS[fgColor]}44`;
+      if (_hasGlow(fgColor)) {
+        inputEl.style.textShadow = `0 0 4px ${_cssColor()}88, 0 0 8px ${_cssColor()}44`;
       }
       inputEl.autofocus = true;
 
@@ -2097,11 +2213,19 @@
   // Pre-computed RGB cache for colors
   const _colorRGBCache = new Map();
 
-  function _getColorRGB(colorIndex) {
+  function _getColorRGB(color) {
+    const colorIndex = _colorNumber(color);
+    if (colorIndex > 255) {
+      return {
+        r: (colorIndex >>> 16) & 255,
+        g: (colorIndex >>> 8) & 255,
+        b: colorIndex & 255,
+      };
+    }
     if (_colorRGBCache.has(colorIndex)) {
       return _colorRGBCache.get(colorIndex);
     }
-    const hex = COLORS[colorIndex & 15];
+    const hex = COLORS[colorIndex];
     const rgb = _hexToRgbFast(hex);
     _colorRGBCache.set(colorIndex, rgb);
     return rgb;
@@ -2115,6 +2239,31 @@
       g: (val >> 8) & 255,
       b: val & 255,
     };
+  }
+
+  /**
+   * The colours a see-through border leaves on a background: one for each time
+   * it was drawn over the same pixel, as at the corners of a shape.
+   */
+  function _blendedBorderColors(border, background, alpha) {
+    const colors = [];
+    let last = background;
+    for (let layer = 0; layer < 255; layer++) {
+      const next = {
+        r: last.r + (border.r - last.r) * alpha,
+        g: last.g + (border.g - last.g) * alpha,
+        b: last.b + (border.b - last.b) * alpha,
+      };
+      const change = Math.max(
+        Math.abs(next.r - last.r),
+        Math.abs(next.g - last.g),
+        Math.abs(next.b - last.b),
+      );
+      if (change < 0.5) break;
+      colors.push(next);
+      last = next;
+    }
+    return colors;
   }
 
   function _paint(x, y, fillColor, borderColor) {
@@ -2162,43 +2311,44 @@
       borderG = -1,
       borderB = -1;
     let hasBorder = false;
+    let blendedBorders = [];
     if (borderColor !== undefined) {
       const borderRGB = _getColorRGB(borderColor);
       borderR = borderRGB.r;
       borderG = borderRGB.g;
       borderB = borderRGB.b;
       hasBorder = true;
+      const borderNumber = _colorNumber(borderColor);
+      if (borderNumber > 255 && borderNumber >>> 24 < 255) {
+        blendedBorders = _blendedBorderColors(
+          borderRGB,
+          { r: targetR, g: targetG, b: targetB },
+          (borderNumber >>> 24) / 255,
+        );
+      }
     }
+    // The canvas rounds each blend, so its colours can be off by a little.
+    const isBlendedBorder = (r, g, b) =>
+      (r !== targetR || g !== targetG || b !== targetB) &&
+      blendedBorders.some(
+        (color) =>
+          Math.abs(color.r - r) <= 2 && Math.abs(color.g - g) <= 2 && Math.abs(color.b - b) <= 2,
+      );
 
-    // Optimized scanline flood fill with typed array for visited
+    // Flood fill. A pixel is marked when it is pushed, so each one is handled
+    // once and the stack never holds more than all pixels.
     const visited = new Uint8Array(maxPixels);
-    const stack = new Int32Array(maxPixels * 2);
+    const stack = new Int32Array(maxPixels);
     let stackPtr = 0;
-
-    // Push initial point
-    stack[stackPtr++] = x;
-    stack[stackPtr++] = y;
-
-    const fillR = fillRGB.r;
-    const fillG = fillRGB.g;
-    const fillB = fillRGB.b;
-
-    // Safety: limit maximum iterations to prevent infinite loops
-    const maxIterations = 1000000;
-    let iterations = 0;
-
-    while (stackPtr > 0 && iterations < maxIterations) {
-      iterations++;
-
-      const cy = stack[--stackPtr];
-      const cx = stack[--stackPtr];
-
-      if (cx < 0 || cx >= width || cy < 0 || cy >= height) continue;
-
-      const key = cy * width + cx;
-      if (visited[key]) continue;
+    const push = (key) => {
+      if (visited[key]) return;
       visited[key] = 1;
+      stack[stackPtr++] = key;
+    };
+    push(y * width + x);
 
+    while (stackPtr > 0) {
+      const key = stack[--stackPtr];
       const idx = key << 2;
       const r = data[idx];
       const g = data[idx + 1];
@@ -2207,29 +2357,22 @@
       // Check boundary conditions
       if (hasBorder) {
         if (r === borderR && g === borderG && b === borderB) continue;
+        if (blendedBorders.length > 0 && isBlendedBorder(r, g, b)) continue;
       } else {
         if (r !== targetR || g !== targetG || b !== targetB) continue;
       }
 
       // Fill pixel
-      data[idx] = fillR;
-      data[idx + 1] = fillG;
-      data[idx + 2] = fillB;
+      data[idx] = fillRGB.r;
+      data[idx + 1] = fillRGB.g;
+      data[idx + 2] = fillRGB.b;
       data[idx + 3] = 255;
 
-      // Push neighbors (optimized order for cache locality)
-      stack[stackPtr++] = cx + 1;
-      stack[stackPtr++] = cy;
-      stack[stackPtr++] = cx - 1;
-      stack[stackPtr++] = cy;
-      stack[stackPtr++] = cx;
-      stack[stackPtr++] = cy + 1;
-      stack[stackPtr++] = cx;
-      stack[stackPtr++] = cy - 1;
-    }
-
-    if (iterations >= maxIterations) {
-      console.warn('[QBasic Runtime] PAINT: Iteration limit reached');
+      const column = key % width;
+      if (column + 1 < width) push(key + 1);
+      if (column > 0) push(key - 1);
+      if (key + width < maxPixels) push(key + width);
+      if (key >= width) push(key - width);
     }
 
     ctx.putImageData(imageData, 0, 0);
@@ -2243,66 +2386,117 @@
   // PRINT USING — QB64-compatible format string handler
   // =========================================================================
 
-  function _printusing(format, ...values) {
-    let result = '';
-    let valueIdx = 0;
-    let i = 0;
-    const fmt = String(format);
-    while (i < fmt.length) {
-      const ch = fmt[i];
-      if (ch === '&') {
-        result += valueIdx < values.length ? String(values[valueIdx++]) : '';
-        i++;
-      } else if (ch === '!') {
-        result += (valueIdx < values.length ? String(values[valueIdx++]) : '').charAt(0);
-        i++;
-      } else if (ch === '\\') {
-        const end = fmt.indexOf('\\', i + 1);
-        if (end < 0) { result += ch; i++; continue; }
-        const width = (end - i) + 1;
-        const val = valueIdx < values.length ? String(values[valueIdx++]) : '';
-        result += val.substring(0, width).padEnd(width);
-        i = end + 1;
-      } else if (ch === '#' || (ch === '+' && i + 1 < fmt.length && (fmt[i + 1] === '#' || fmt[i + 1] === '.'))) {
-        let leadingSign = false;
-        let trailingMinus = false;
-        let scientific = false;
-        if (fmt[i] === '+') { leadingSign = true; i++; }
-        let intDigs = 0;
-        let hasComma = false;
-        while (i < fmt.length && (fmt[i] === '#' || fmt[i] === ',')) {
-          if (fmt[i] === ',') hasComma = true; else intDigs++;
-          i++;
-        }
-        if (intDigs === 0) intDigs = 1;
-        let decimalPlaces = 0;
-        if (i < fmt.length && fmt[i] === '.') {
-          i++;
-          while (i < fmt.length && fmt[i] === '#') { decimalPlaces++; i++; }
-        }
-        if (i + 3 < fmt.length && fmt.substring(i, i + 4) === '^^^^') { scientific = true; i += 4; }
-        if (i < fmt.length && fmt[i] === '+') { leadingSign = true; i++; }
-        else if (i < fmt.length && fmt[i] === '-') { trailingMinus = true; i++; }
-        const rawVal = valueIdx < values.length ? Number(values[valueIdx++]) : 0;
-        const absVal = Math.abs(rawVal);
-        const isNeg = rawVal < 0;
-        let formatted = scientific
-          ? absVal.toExponential(Math.max(decimalPlaces, 2))
-          : absVal.toFixed(decimalPlaces);
-        const fp = formatted.split('.');
-        let intStr = fp[0].padStart(intDigs, ' ');
-        if (hasComma) intStr = intStr.trimStart().replace(/\B(?=(\d{3})+(?!\d))/g, ',').padStart(intDigs, ' ');
-        formatted = decimalPlaces > 0 ? intStr + '.' + fp[1] : intStr;
-        if (leadingSign) formatted = (isNeg ? '-' : '+') + formatted;
-        else if (isNeg) formatted = '-' + formatted;
-        else formatted = ' ' + formatted;
-        if (trailingMinus) formatted += isNeg ? '-' : ' ';
-        result += formatted;
-      } else {
-        result += ch;
-        i++;
+  // One number field: sign, `**` or `$$` in front, digits, `^^^^`, sign behind.
+  const USING_NUMBER_RE =
+    /^(\+?)(\*\*\$|\*\*|\$\$)?([#,]*)(?:(\.)(#*))?(\^{4,5})?([+-]?)/;
+
+  function _matchUsingField(format, index) {
+    const text = format.slice(index);
+    if (text[0] === '_') return { kind: 'literal', length: Math.min(2, text.length), text: text[1] ?? '_' };
+    if (text[0] === '&') return { kind: 'string', length: 1 };
+    if (text[0] === '!') return { kind: 'string', length: 1, width: 1 };
+    const fixed = /^\\ *\\/.exec(text);
+    if (fixed) return { kind: 'string', length: fixed[0].length, width: fixed[0].length };
+
+    const match = USING_NUMBER_RE.exec(text);
+    const [whole, plus, prefix = '', digits, point, decimals = '', exponent, trailing] = match;
+    if (!prefix && !digits.includes('#') && !decimals) return null;
+    if (digits.startsWith(',')) return null;
+    return {
+      kind: 'number',
+      length: whole.length,
+      plus: Boolean(plus),
+      prefix,
+      hasComma: digits.includes(','),
+      // `**` and `$$` stand for digits too.
+      integerWidth: prefix.length + digits.length,
+      decimals: point ? decimals.length : -1,
+      exponent: exponent ? exponent.length - 2 : 0,
+      trailing: plus ? '' : trailing,
+    };
+  }
+
+  /** Rounds like QB64: halves of the decimal number go away from zero. */
+  function _usingDigits(value, decimals) {
+    if (value >= 1e21) return BigInt(value).toString() + (decimals ? '.' + '0'.repeat(decimals) : '');
+    const shifted = Number(`${Number(value.toPrecision(15))}e${decimals}`);
+    if (!Number.isFinite(shifted) || shifted > 1e15) return value.toFixed(decimals);
+    return Number(`${Math.round(shifted)}e-${decimals}`).toFixed(decimals);
+  }
+
+  function _formatUsingNumber(field, value) {
+    const number = Number(value) || 0;
+    const isNegative = number < 0;
+    const decimals = Math.max(0, field.decimals);
+    let sign = '';
+    if (field.plus) sign = isNegative ? '-' : '+';
+    else if (!field.trailing && isNegative) sign = '-';
+
+    let digits;
+    let exponent = '';
+    if (field.exponent) {
+      // One place is kept for the sign; the other digits are all used.
+      const places = Math.max(0, field.integerWidth - (field.plus || field.trailing ? 0 : 1));
+      let power = number === 0 ? 0 : Math.floor(Math.log10(Math.abs(number))) - places + 1;
+      digits = _usingDigits(Math.abs(number) / 10 ** power, decimals);
+      if (digits.split('.')[0].replace(/^0$/, '').length > places) {
+        power++;
+        digits = _usingDigits(Math.abs(number) / 10 ** power, decimals);
       }
+      exponent =
+        'E' + (power < 0 ? '-' : '+') + String(Math.abs(power)).padStart(field.exponent, '0');
+    } else {
+      digits = _usingDigits(Math.abs(number), decimals);
     }
+
+    let [integer, fraction] = digits.split('.');
+    if (field.hasComma) integer = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const width = field.integerWidth;
+    const dollar = field.prefix.includes('$') ? '$' : '';
+    // `.50` rather than `0.50` when there is no room for the zero.
+    if (integer === '0' && decimals > 0 && (sign + dollar + integer).length > width) integer = '';
+
+    // A sign asked for with `+` stays at the left edge of the field.
+    const lead = field.plus ? sign : '';
+    let text = (field.plus ? '' : sign) + dollar + integer;
+    if (text.length > width) text = '%' + lead + text;
+    else text = lead + text.padStart(width, field.prefix.startsWith('**') ? '*' : ' ');
+    if (field.decimals >= 0) text += '.' + (fraction || '');
+    text += exponent;
+    if (field.trailing === '-') text += isNegative ? '-' : ' ';
+    else if (field.trailing === '+') text += isNegative ? '-' : '+';
+    return text;
+  }
+
+  function _printusing(format, ...values) {
+    const fmt = String(format);
+    let result = '';
+    let next = 0;
+
+    // The format starts over while there are values left.
+    do {
+      const before = next;
+      for (let i = 0; i < fmt.length; ) {
+        const field = _matchUsingField(fmt, i);
+        if (!field) {
+          result += fmt[i++];
+          continue;
+        }
+        i += field.length;
+        if (field.kind === 'literal') {
+          result += field.text;
+          continue;
+        }
+        if (next >= values.length && values.length > 0) return result;
+        const value = values[next++];
+        if (field.kind === 'number') result += _formatUsingNumber(field, value);
+        else {
+          const text = String(value ?? '');
+          result += field.width ? text.slice(0, field.width).padEnd(field.width) : text;
+        }
+      }
+      if (next === before) break;
+    } while (next < values.length);
     return result;
   }
 
@@ -2418,11 +2612,7 @@
       const newY = lastY + ry;
 
       if (draw && penDown) {
-        ctx.strokeStyle = COLORS[fgColor];
-        ctx.beginPath();
-        ctx.moveTo(lastX, lastY);
-        ctx.lineTo(newX, newY);
-        ctx.stroke();
+        _plotLine(lastX, lastY, newX, newY, _cssColor());
       }
 
       lastX = newX;
@@ -2485,11 +2675,7 @@
               move(x, y, true);
             } else {
               if (penDown) {
-                ctx.strokeStyle = COLORS[fgColor];
-                ctx.beginPath();
-                ctx.moveTo(lastX, lastY);
-                ctx.lineTo(x, y);
-                ctx.stroke();
+                _plotLine(lastX, lastY, x, y, _cssColor());
               }
               lastX = x;
               lastY = y;
@@ -2508,7 +2694,7 @@
             angle = getNumber();
             break; // Turn angle
           case 'C':
-            fgColor = getNumber() & 15;
+            fgColor = _colorNumber(getNumber());
             break; // Color
           case 'S':
             scale = Math.max(0.1, getNumber() / 4);
@@ -2542,11 +2728,11 @@
       ctx.rect(x1, y1, x2 - x1, y2 - y1);
       ctx.clip();
       if (fill !== undefined) {
-        ctx.fillStyle = COLORS[fill & 15];
+        ctx.fillStyle = _cssColor(fill);
         ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
       }
       if (border !== undefined) {
-        ctx.strokeStyle = COLORS[border & 15];
+        ctx.strokeStyle = _cssColor(border);
         ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
       }
     } else {
@@ -3662,6 +3848,7 @@
     width: setWidth,
     error: reportRuntimeError,
     setSourceLine,
+    runId: () => runId,
 
     // Graphics
     pset: _pset,
@@ -4032,6 +4219,7 @@
   let mouseY = 0;
   let mouseButtons = 0;
   let _mouseScroll = 0;
+  let _hasMouseInput = false;
 
   // Mouse event handlers - optimized with RAF throttling
   // Cache button mapping for efficiency
@@ -4045,6 +4233,7 @@
   function _processMouseMove() {
     _mouseMoveQueued = false;
     if (!_lastMouseEvent) return;
+    _hasMouseInput = true;
 
     const e = _lastMouseEvent;
     if (!canvas || canvas.style.display === 'none') {
@@ -4079,6 +4268,7 @@
       // JS: 0=Left, 1=Middle, 2=Right
       const mask = BUTTON_MAP_DOWN[e.button];
       if (mask) mouseButtons |= mask;
+      _hasMouseInput = true;
     },
     { passive: true },
   );
@@ -4088,6 +4278,7 @@
     (e) => {
       const mask = BUTTON_MAP_UP[e.button];
       if (mask) mouseButtons &= mask;
+      _hasMouseInput = true;
     },
     { passive: true },
   );
@@ -4095,11 +4286,10 @@
   document.addEventListener('contextmenu', (e) => e.preventDefault());
 
   function _mouseInput() {
-    // QB64's _MOUSEINPUT returns true if there is new input,
-    // effectively mostly used to poll. In our event-driven system,
-    // we can just return -1 (True) always or manage a queue.
-    // For simplicity, we just return -1.
-    return -1;
+    // True once after new input, so that `WHILE _MOUSEINPUT: WEND` ends.
+    const hadInput = _hasMouseInput;
+    _hasMouseInput = false;
+    return hadInput ? -1 : 0;
   }
 
   function _mouseWheel() {
@@ -4124,6 +4314,7 @@
     'wheel',
     (e) => {
       _mouseScroll += e.deltaY > 0 ? 1 : -1;
+      _hasMouseInput = true;
     },
     { passive: true },
   );
@@ -4416,7 +4607,7 @@
     if (!ctx) return;
     const fh = _fontHandles.get(fontHandle != null ? fontHandle : _currentFontHandle);
     ctx.font = fh ? fh.size + ' ' + fh.name : '16px monospace';
-    ctx.fillStyle = COLORS[fgColor % 16];
+    ctx.fillStyle = _cssColor();
     const lineH = fh ? fh.height : 16;
     ctx.fillText(String(text), x, y + lineH);
   }
@@ -4872,7 +5063,11 @@
     chunkTransfer.totalChunks = 0;
   }
 
+  // Counts the programs, so that loops of an earlier one can stop.
+  let runId = 0;
+
   async function resetRuntimeState() {
+    runId++;
     await _resetFiles();
 
     // Stop all sounds and reset audio system

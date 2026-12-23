@@ -195,9 +195,12 @@ const AST_STATEMENT_DISPATCH = Object.freeze({
     if (parser._matchKw('SEG')) {
       return parser._parseAstEmitStatement('_parseDefSeg');
     }
-    return parser._parseAstEmitStatement('_parseDefFn');
+    return parser._parseAstDefFn();
   },
 });
+
+// First line of every loop: a program that waits for a key must let the key in.
+const LOOP_YIELD = 'if (_qbShouldYield()) await _qbYield();';
 
 class TrampolineBuilder {
   constructor(parser, body, context = {}) {
@@ -396,7 +399,9 @@ class TrampolineBuilder {
         return this._pushState({
           id: this._newStateId('for_init'),
           kind: 'raw',
-          code: [`var ${statement.storageName || statement.variable} = ${statement.start};`],
+          code: [
+            `${statement.isDeclared ? '' : 'var '}${statement.storageName || statement.variable} = ${statement.start};`,
+          ],
           line: statement.line,
           nextState: conditionState,
           errorResumeState: nextState,
@@ -761,6 +766,22 @@ module.exports = {
     return this._parseAstStatement(context);
   },
 
+  /** The statements of a one-line IF: all up to ELSE or the end of the line. */
+  _parseAstInlineStatements(context) {
+    const statements = [];
+    while (this._matchPunc(':')) { /* skip */ }
+    if (!this._isLineEnd() && !this._checkKw('ELSE')) {
+      appendNodes(statements, this._parseAstImplicitGotoOrStatement(context));
+    }
+    for (;;) {
+      while (this._matchPunc(':')) { /* skip */ }
+      if (this._isLineEnd() || this._checkKw('ELSE')) return statements;
+      const before = this.pos;
+      appendNodes(statements, this._parseAstStatement(context));
+      if (this.pos === before) this._advance();
+    }
+  },
+
   _parseAstIf(context = {}) {
     const location = this._astLoc(this._prev());
     const prelude = [];
@@ -769,13 +790,9 @@ module.exports = {
     appendNodes(prelude, this._consumeCapturedRawNodes(condStart));
     this._consumeKw('THEN');
 
-    if (!this._isStmtEnd()) {
-      const thenBody = normalizeNodes(this._parseAstImplicitGotoOrStatement(context));
-      let elseBody = [];
-
-      if (this._matchKw('ELSE')) {
-        elseBody = normalizeNodes(this._parseAstImplicitGotoOrStatement(context));
-      }
+    if (!this._isLineEnd()) {
+      const thenBody = this._parseAstInlineStatements(context);
+      const elseBody = this._matchKw('ELSE') ? this._parseAstInlineStatements(context) : [];
 
       return [
         ...prelude,
@@ -875,9 +892,11 @@ module.exports = {
     }
 
     const name = id.value;
+    const isNewInDefFn = this.inDefFn && !this._hasVar(name);
     this._addVar(name);
     const storageName = this._resolveStorageName(name);
     this._setStorageOverride(name, storageName);
+    if (isNewInDefFn) this._emitDeclaration(`var ${storageName} = 0;`);
 
     this._consumeOp('=');
     const prelude = [];
@@ -896,6 +915,24 @@ module.exports = {
       step = this._parseExpr();
       appendNodes(prelude, this._consumeCapturedRawNodes(stepCapture));
     }
+
+    // BASIC reads the limit and the step once, before the loop starts.
+    const isNumber = (value) => /^\(?-?[\d.]+(?:e[+-]?\d+)?\)?$/i.test(value);
+    const capture = (kind, value) => {
+      if (isNumber(value)) return value;
+      this._astTempId = (this._astTempId || 0) + 1;
+      const temp = `_for_${kind}_${this._astTempId}`;
+      prelude.push({
+        kind: 'Raw',
+        code: [`var ${temp} = ${value};`],
+        containsJump: false,
+        line: location.line,
+      });
+      return temp;
+    };
+    const startCode = isNumber(end) && isNumber(step) ? start : capture('start', start);
+    const endCode = capture('end', end);
+    const stepCode = capture('step', step);
 
     this._skipNewlines();
     const body = this._parseAstBody({
@@ -939,9 +976,10 @@ module.exports = {
         line: location.line,
         variable: name,
         storageName,
-        start,
-        end,
-        step,
+        isDeclared: this.inDefFn,
+        start: startCode,
+        end: endCode,
+        step: stepCode,
         nextVariable,
         nextVariableLine: nextVariableToken
           ? (nextVariableToken.line || 1) - 1
@@ -1213,9 +1251,9 @@ module.exports = {
           ? this._defaultMetadataForName(arg, false)
           : null);
       argStorageNames.push(argStorageName);
-      // Arrays are passed by reference without coercion.
+      // Arrays and TYPE variables are passed by reference without coercion.
       argMetadataLiterals.push(
-        argMetadata && argMetadata.kind !== 'array'
+        argMetadata && argMetadata.kind !== 'array' && argMetadata.kind !== 'type'
           ? this._metadataToRuntimeLiteral(argMetadata)
           : null,
       );
@@ -1244,6 +1282,7 @@ module.exports = {
       `Expected END ${procedureType} to close ${procedureType} ${name}.`,
     );
 
+    const declarations = this.currentProcedure.declarations || [];
     this.currentProcedure = savedProcedure;
     this.currentFunction = savedFunction;
     this._exitScope();
@@ -1257,7 +1296,80 @@ module.exports = {
       argStorageNames,
       argMetadataLiterals,
       staticStore,
+      declarations,
       resultVar: procedureType === 'FUNCTION' ? resultVar : null,
+      body,
+    };
+  },
+
+  /** `DEF FNname(params) = expression`, or a block that ends with END DEF. */
+  _parseAstDefFn() {
+    const location = this._astLoc();
+    const start = this.output.length;
+    const header = this._parseDefFnHeader();
+    if (!header) return null;
+    if (this._peek()?.type === TokenType.OPERATOR && this._peek().value === '=') {
+      this._parseDefFnExpression(header);
+      return { kind: 'Emit', code: this.output.splice(start), ...location };
+    }
+
+    const { name, storageName, params, args } = header;
+    const staticStore = this._encodeStorageName(`static_${name}`);
+    const resultVar = this._encodeStorageName(`result_${name}`);
+    // The block uses the module's variables, so it gets no scope of its own.
+    // Only the parameters are local: they hide variables until END DEF.
+    const maps = [this.currentStorageOverrides, this.currentMetadata];
+    const hidden = params.map((param) => ({
+      name: param.name,
+      wasDeclared: this.currentVars.has(param.name),
+      values: maps.map((map) => map.get(param.name)),
+    }));
+    const argStorageNames = args.map((arg) => this._encodeStorageName(`param_${arg}`));
+    const argMetadataLiterals = params.map((param, index) => {
+      const metadata = param.metadata || this._defaultMetadataForName(param.name, false);
+      this._addVar(param.name);
+      this._setStorageOverride(param.name, argStorageNames[index]);
+      this.currentMetadata.delete(param.name);
+      this._setVarMetadata(param.name, metadata);
+      return metadata && metadata.kind !== 'array' && metadata.kind !== 'type'
+        ? this._metadataToRuntimeLiteral(metadata)
+        : null;
+    });
+    const savedFunction = this.currentFunction;
+    this.currentFunction = { name, resultVar };
+    this.inDefFn = true;
+
+    const body = this._parseAstBody({
+      bodyType: 'PROCEDURE',
+      procedureType: 'FUNCTION',
+      name,
+      args,
+      resultVar,
+      terminator: () => this._isAstEndProcedure('DEF'),
+    });
+    this._consumeAstRequiredKeywordPair('END', 'DEF', `Expected END DEF to close DEF ${name}.`);
+
+    this.inDefFn = false;
+    this.currentFunction = savedFunction;
+    for (const { name: param, wasDeclared, values } of hidden) {
+      if (!wasDeclared) this.currentVars.delete(param);
+      maps.forEach((map, index) => {
+        if (values[index] === undefined) map.delete(param);
+        else map.set(param, values[index]);
+      });
+    }
+
+    return {
+      kind: 'Procedure',
+      procedureType: 'FUNCTION',
+      name,
+      storageName,
+      args,
+      argStorageNames,
+      argMetadataLiterals,
+      staticStore,
+      declarations: [],
+      resultVar,
       body,
     };
   },
@@ -1440,6 +1552,9 @@ module.exports = {
     if (this._matchKw('FUNCTION')) {
       return { kind: 'Exit', target: 'FUNCTION', ...location };
     }
+    if (this._matchKw('DEF')) {
+      return { kind: 'Exit', target: this.inDefFn ? 'FUNCTION' : 'DEF', ...location };
+    }
 
     return { kind: 'Exit', target: 'DO', ...location };
   },
@@ -1457,7 +1572,7 @@ module.exports = {
       return null;
     }
 
-    if (this._checkKw('SUB') || this._checkKw('FUNCTION')) {
+    if (this._checkKw('SUB') || this._checkKw('FUNCTION') || this._checkKw('DEF')) {
       this._advance();
       this._reportAstDiagnostic(
         'error',
@@ -1487,12 +1602,7 @@ module.exports = {
       const prev = this.tokens[this.pos - 1];
       if (this.pos === 0 || prev?.type === TokenType.NEWLINE) return this._peek();
     }
-    if (!this._check(TokenType.IDENTIFIER)) return null;
-    const next = this.tokens[this.pos + 1];
-    if (next?.type === TokenType.PUNCTUATION && next?.value === ':') {
-      return this._peek();
-    }
-    return null;
+    return this._isLabelAt(this.pos) ? this._peek() : null;
   },
 
   _isLineNumberToken(token) {
@@ -1868,6 +1978,12 @@ module.exports = {
           'EXIT FUNCTION used outside a FUNCTION procedure.',
           statement,
         );
+      } else if (statement.target === 'DEF') {
+        this._reportAstDiagnostic(
+          'error',
+          'EXIT DEF used outside a DEF FN block.',
+          statement,
+        );
       }
       return;
     }
@@ -1925,6 +2041,7 @@ module.exports = {
   },
 
   _generateAstProgram(program) {
+    for (const line of this.declarations) this._emit(line);
     this._generateAstBody(program.body, {
       topLevel: true,
       procedureType: null,
@@ -1978,6 +2095,18 @@ module.exports = {
       );
     }
 
+    for (const line of procedure.declarations) this._emit(line);
+
+    // Tell the caller which parameters have a new value; see _qbCallByRef.
+    const changedArgs = (this.changedParams.get(procedure.name) || [])
+      .map((isChanged, index) => ({ isChanged, index, name: procedure.argStorageNames?.[index] }))
+      .filter((arg) => arg.isChanged && arg.name);
+    if (changedArgs.length > 0) {
+      this._emit(`const _qbArgs = [${changedArgs.map((arg) => arg.name).join(', ')}];`);
+      this._emit('try {');
+      this.indent++;
+    }
+
     this._generateAstBody(procedure.body, {
       topLevel: false,
       procedureType: procedure.procedureType,
@@ -1986,6 +2115,18 @@ module.exports = {
 
     if (procedure.procedureType === 'FUNCTION' && !procedure.body.needsTrampoline) {
       this._emit(`return ${procedure.resultVar};`);
+    }
+
+    if (changedArgs.length > 0) {
+      this.indent--;
+      this._emit('} finally {');
+      this.indent++;
+      this._emit('_qbChangedArgs = [];');
+      changedArgs.forEach(({ index, name }, order) => {
+        this._emit(`if (${name} !== _qbArgs[${order}]) _qbChangedArgs[${index}] = ${name};`);
+      });
+      this.indent--;
+      this._emit('}');
     }
 
     this.indent--;
@@ -2063,10 +2204,11 @@ module.exports = {
 
         case 'For':
           this._emitTracked(
-            `for (var ${statement.storageName || statement.variable} = ${statement.start}; (${statement.step} >= 0) ? ${statement.storageName || statement.variable} <= ${statement.end} : ${statement.storageName || statement.variable} >= ${statement.end}; ${statement.storageName || statement.variable} += ${statement.step}) {`,
+            `for (${statement.isDeclared ? '' : 'var '}${statement.storageName || statement.variable} = ${statement.start}; (${statement.step} >= 0) ? ${statement.storageName || statement.variable} <= ${statement.end} : ${statement.storageName || statement.variable} >= ${statement.end}; ${statement.storageName || statement.variable} += ${statement.step}) {`,
             statement.line,
           );
           this.indent++;
+          this._emit(LOOP_YIELD);
           this._generateStructuredStatements(statement.body, context);
           this.indent--;
           this._emit('}');
@@ -2075,6 +2217,7 @@ module.exports = {
         case 'While':
           this._emitTracked(`while (${this._buildConditionTest(statement.condition)}) {`, statement.line);
           this.indent++;
+          this._emit(LOOP_YIELD);
           this._generateStructuredStatements(statement.body, context);
           this.indent--;
           this._emit('}');
@@ -2087,12 +2230,14 @@ module.exports = {
               statement.line,
             );
             this.indent++;
+            this._emit(LOOP_YIELD);
             this._generateStructuredStatements(statement.body, context);
             this.indent--;
             this._emit('}');
           } else {
             this._emitTracked('do {', statement.line);
             this.indent++;
+            this._emit(LOOP_YIELD);
             this._generateStructuredStatements(statement.body, context);
             this.indent--;
             this._emit(
@@ -2157,6 +2302,7 @@ module.exports = {
     this._emit('let _handlingRuntimeError = false;');
     this._emit(`${loopLabel}: while (true) {`);
     this.indent++;
+    this._emit(LOOP_YIELD);
     this._emit('switch (_pc) {');
     this.indent++;
 

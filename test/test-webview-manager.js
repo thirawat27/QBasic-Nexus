@@ -5,7 +5,10 @@
 
 'use strict';
 
+const fs = require('fs');
 const Module = require('module');
+const path = require('path');
+const vm = require('vm');
 const {
   CRT_NEWLINE,
   appendCrtNewline,
@@ -23,6 +26,8 @@ const {
   createTextRunBuffer,
   normalizeColorIndex,
 } = require('../src/webview/crtOutputBuffer');
+const Transpiler = require('../src/compiler/transpiler');
+const TUTORIALS = require('../src/tutorials/data');
 
 console.log('\n📦 WebviewManager Tests\n');
 
@@ -192,6 +197,373 @@ function loadWebviewManager(options = {}) {
     Module._load = originalLoad;
   }
 }
+
+/** Runs the real CRT runtime with a minimal DOM and records what it draws. */
+function loadCrtRuntime() {
+  const drawn = [];
+  const WIDTH = 320;
+  const HEIGHT = 200;
+  const pixels = new Uint8ClampedArray(WIDTH * HEIGHT * 4);
+  // Stores solid colours and mixes see-through ones with what is there.
+  const fill = (left, top, width, height) => {
+    const solid = /^#(..)(..)(..)$/.exec(ctx.fillStyle);
+    const mixed = /^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/.exec(ctx.fillStyle);
+    if (!solid && !mixed) return;
+    const rgb = solid
+      ? solid.slice(1).map((part) => parseInt(part, 16))
+      : mixed.slice(1, 4).map(Number);
+    const alpha = mixed ? Number(mixed[4]) : 1;
+    for (let y = Math.max(0, top); y < Math.min(HEIGHT, top + height); y++) {
+      for (let x = Math.max(0, left); x < Math.min(WIDTH, left + width); x++) {
+        const index = (y * WIDTH + x) * 4;
+        const result = rgb.map((part, i) => part * alpha + pixels[index + i] * (1 - alpha));
+        pixels.set([...result, 255], index);
+      }
+    }
+  };
+  const record = (entry) => {
+    if (drawn[drawn.length - 1] !== entry) drawn.push(entry);
+  };
+  const ctx = {
+    getImageData: () => ({ data: pixels.slice() }),
+    putImageData: (image) => pixels.set(image.data),
+    stroke: () => record(`stroke ${ctx.strokeStyle}`),
+    strokeRect: () => record(`strokeRect ${ctx.strokeStyle}`),
+    fillRect: (...area) => {
+      record(`fillRect ${ctx.fillStyle}`);
+      fill(...area);
+    },
+    fillText: () => record(`fillText ${ctx.fillStyle}`),
+  };
+  for (const name of ['save', 'restore', 'beginPath', 'arc', 'translate', 'scale', 'moveTo', 'lineTo', 'rect', 'clip', 'drawImage']) {
+    ctx[name] = () => {};
+  }
+  const createElement = () => ({
+    style: {},
+    children: [],
+    addEventListener() {},
+    setAttribute() {},
+    appendChild(child) {
+      this.children.push(...(child.isFragment ? child.children : [child]));
+    },
+    getContext: () => ctx,
+  });
+  const elements = { screen: createElement(), monitor: createElement(), 'gfx-layer': createElement() };
+  const frames = [];
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout() {},
+    clearTimeout() {},
+    setInterval() {},
+    clearInterval() {},
+    requestAnimationFrame: (callback) => frames.push(callback),
+    cancelAnimationFrame() {},
+    acquireVsCodeApi: () => ({ postMessage() {}, getState() {}, setState() {} }),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: {},
+    addEventListener() {},
+    document: {
+      body: createElement(),
+      getElementById: (id) => elements[id] || null,
+      createElement,
+      createDocumentFragment: () => ({ ...createElement(), isFragment: true }),
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.QBasicCrtOutputBuffer = { createTextRunBuffer, normalizeColorIndex };
+  vm.runInNewContext(
+    // Compiled tests run from out/test; the webview loads the source file.
+    fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'webview', 'runtime.js'), 'utf8'),
+    sandbox,
+  );
+  sandbox.runtime.screen(13);
+  drawn.length = 0;
+  return {
+    runtime: sandbox.runtime,
+    sandbox,
+    drawn,
+    pixel: (x, y) =>
+      '#' +
+      [...pixels.slice((y * WIDTH + x) * 4, (y * WIDTH + x) * 4 + 3)]
+        .map((part) => part.toString(16).padStart(2, '0'))
+        .join(''),
+    printed() {
+      for (const frame of frames.splice(0)) frame();
+      return elements.screen.children.map(
+        (span) => `${span.textContent.trim()} ${span.style.color} ${span.style.backgroundColor}`.trim(),
+      );
+    },
+  };
+}
+
+function assertEqualLists(actual, expected) {
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+  );
+}
+
+/** Transpiles a program and runs it in the CRT runtime; returns what it printed. */
+async function runInCrt(source, setup = () => {}) {
+  const { runtime, sandbox } = loadCrtRuntime();
+  let printed = '';
+  Object.assign(sandbox, { setTimeout, clearTimeout, performance });
+  runtime.print = (text, newline) => {
+    printed += text + (newline ? '\n' : '');
+  };
+  runtime.error = (message) => {
+    printed += `ERROR ${message}`;
+  };
+  setup(runtime);
+  await vm.runInContext(new Transpiler().transpile(source, 'web'), sandbox);
+  return printed;
+}
+
+test('Loops that wait for a key let the key in', async () => {
+  const waiting = [
+    'DO: k$ = INKEY$: LOOP UNTIL k$ <> ""',
+    'DO UNTIL k$ <> "": k$ = INKEY$: LOOP',
+    'WHILE k$ = "": k$ = INKEY$: WEND',
+    '10 k$ = INKEY$\nIF k$ = "" THEN GOTO 10',
+    'k$ = INPUT$(1)',
+  ];
+  for (const loop of waiting) {
+    let key = '';
+    const printed = await runInCrt(`${loop}\nPRINT k$`, (runtime) => {
+      runtime.inkey$ = () => key;
+      setTimeout(() => (key = 'x'), 60);
+    });
+    assertEqualLists([loop, printed], [loop, 'x\n']);
+  }
+});
+
+test('Starting a program ends the endless loop of the one before', async () => {
+  let run = 1;
+  const printed = await runInCrt('DO: LOOP\nPRINT "never"', (runtime) => {
+    runtime.runId = () => run;
+    setTimeout(() => run++, 60);
+  });
+  assertEqualLists([printed], ['']);
+});
+
+test('INPUT shows a question mark and reads several values from one line', async () => {
+  const answers = ['Ann', 'Bob', 'Cid', '1', 'abc, z', '5, "x, y"', 'Dan', 'abc', '', '1.5E1'];
+  const prompts = [];
+  const printed = await runInCrt(
+    'INPUT "Name"; a$\nINPUT "Name: ", b$\nINPUT c$\nINPUT "Two"; n, d$\nLINE INPUT "L"; e$\nINPUT f\nINPUT g%\n' +
+      'PRINT a$; b$; c$; n; d$; e$; f; g%',
+    (runtime) => {
+      runtime.input = async (prompt) => {
+        prompts.push(prompt);
+        return answers.shift();
+      };
+    },
+  );
+  assertEqualLists(prompts, ['Name? ', 'Name: ', '? ', 'Two? ', 'Two? ', 'Two? ', 'L', '? ', '? ', '? ']);
+  assertEqualLists([printed], ['Redo from start\n'.repeat(3) + 'AnnBobCid5x, yDan0  15\n']);
+});
+
+test('WHILE _MOUSEINPUT: WEND ends', async () => {
+  assertEqualLists([await runInCrt('WHILE _MOUSEINPUT: WEND\nPRINT "ok"')], ['ok\n']);
+});
+
+test('Every tutorial lesson runs without an error', async () => {
+  // These wait for the player or need the sound of a real browser.
+  const skipped = /\bINPUT "|\b(?:SOUND|PLAY|BEEP)\b/;
+  const failed = [];
+  for (const lesson of TUTORIALS.filter(({ template }) => !skipped.test(template))) {
+    const printed = await runInCrt(lesson.template, (runtime) => {
+      runtime.sleep = async () => {};
+    });
+    if (printed.includes('ERROR ')) failed.push(`${lesson.id}: ${printed}`);
+  }
+  assertEqualLists(failed, []);
+});
+
+test('PRINT USING formats numbers and text like QB64', () => {
+  const { runtime } = loadCrtRuntime();
+  // [format, values, output of QB64 2.1]
+  const cases = [
+    ['###.##|', [-3.14159, 100, 1234.5, 0.5, -0.5], ' -3.14|100.00|%1234.50|  0.50| -0.50|'],
+    ['$$###.##|', [12.5, -12.5, 12345.6], '  $12.50| -$12.50|%$12345.60|'],
+    ['**###.##|', [12.5, -12.5], '***12.50|**-12.50|'],
+    ['**$##.##|', [12.5, -2.5], '**$12.50|**-$2.50|'],
+    ['+###|', [5, -5, 1234], '+  5|-  5|%+1234|'],
+    ['###-|', [5, -5], '  5 |  5-|'],
+    ['###+|', [5, -5], '  5+|  5-|'],
+    ['.##|', [0.256, 1.5, -0.5], '.26|%1.50|%-.50|'],
+    ['#,###,###.##|', [1234567.891, -1234.5, 12], '1,234,567.89|   -1,234.50|       12.00|'],
+    ['\\ \\|&|!|', ['hello', 'world', 'xyz'], 'hel|world|x|'],
+    ['Total: ### items _# _& |', [42], 'Total:  42 items # & |'],
+    ['a## b## |', [1, 2, 3], 'a 1 b 2 |a 3 b'],
+  ];
+  for (const [format, values, expected] of cases) {
+    assertEqualLists([format, runtime.printusing(format, ...values)], [format, expected]);
+  }
+});
+
+test('INPUT # reads numbers up to a space and text up to a comma', async () => {
+  const { runtime } = loadCrtRuntime();
+  await runtime.open('numbers.txt', 'OUTPUT', 1);
+  await runtime.printFile(1, ' 1  2  3 \nhello world, x\n');
+  await runtime.close(1);
+  await runtime.open('numbers.txt', 'INPUT', 1);
+  const read = [];
+  for (let i = 0; i < 3; i++) read.push(await runtime.inputFileToken(1, true));
+  for (let i = 0; i < 2; i++) read.push(await runtime.inputFileToken(1));
+  assertEqualLists(read, ['1', '2', '3', 'hello world', 'x']);
+});
+
+const ORANGE = (0xff << 24) | (0xff << 16) | (0xc8 << 8);
+const HALF_RED = 0x80ff0000;
+
+test('CRT drawing uses the real 32-bit colour, not its last four bits', () => {
+  const commands = {
+    circle: (crt) => crt.circle(10, 10, 5, ORANGE),
+    line: (crt) => crt.line(0, 0, 5, 5, ORANGE),
+    box: (crt) => crt.line(0, 0, 5, 5, ORANGE, true, false),
+    filledBox: (crt) => crt.line(0, 0, 5, 5, ORANGE, true, true),
+    pset: (crt) => crt.pset(1, 1, ORANGE >>> 0),
+    preset: (crt) => crt.preset(1, 1, ORANGE),
+    view: (crt) => crt.view(0, 0, 5, 5, ORANGE),
+    colorAndCircle(crt) {
+      crt.color(ORANGE);
+      crt.circle(10, 10, 5);
+    },
+    colorAndDraw(crt) {
+      crt.color(ORANGE);
+      crt.draw('R5');
+    },
+  };
+  for (const [name, command] of Object.entries(commands)) {
+    const { runtime, drawn } = loadCrtRuntime();
+    command(runtime);
+    assert(
+      JSON.stringify(drawn) === '["fillRect #ffc800"]',
+      `${name}: got ${JSON.stringify(drawn)}`,
+    );
+  }
+
+  const { runtime, drawn, pixel } = loadCrtRuntime();
+  runtime.line(0, 0, 5, 5, HALF_RED, true, true);
+  assertEqualLists(drawn, ['fillRect rgba(255, 0, 0, 0.502)']);
+  runtime.paint(1, 1, ORANGE);
+  assert(pixel(1, 1) === '#ffc800', `PAINT drew ${pixel(1, 1)}`);
+});
+
+test('CRT drawing keeps the 16-colour palette for small numbers', () => {
+  const { runtime, drawn } = loadCrtRuntime();
+  runtime.circle(10, 10, 5, 14);
+  runtime.pset(1, 1, 20);
+  runtime.color(4);
+  runtime.circle(10, 10, 5);
+  assertEqualLists(drawn, ['fillRect #FFFF66', 'fillRect #DD3333']);
+});
+
+test('PAINT stays inside circles, ellipses, boxes, pie slices and DRAW shapes', () => {
+  const FILL = (0xff << 24) | 0x0000ff;
+  const shapes = {
+    circle: (crt) => crt.circle(100, 100, 40, ORANGE),
+    'circle between pixels': (crt) => crt.circle(100.4, 100.7, 33.3, ORANGE),
+    'flat ellipse': (crt) => crt.circle(100, 100, 60, ORANGE, false, undefined, undefined, 0.3),
+    'tall ellipse': (crt) => crt.circle(100, 100, 20, ORANGE, false, undefined, undefined, 3),
+    box: (crt) => crt.line(60, 60, 140, 140, ORANGE, true, false),
+    triangle(crt) {
+      crt.line(100, 40, 150, 131, ORANGE);
+      crt.line(150, 131, 47, 120, ORANGE);
+      crt.line(47, 120, 100, 40, ORANGE);
+    },
+    'pie slice': (crt) => crt.circle(80, 110, 60, ORANGE, false, -0.0001, -1.5),
+    'pie slice through angle 0': (crt) => crt.circle(80, 100, 60, ORANGE, false, -5.7, -0.6),
+    draw(crt) {
+      crt.pset(80, 80, ORANGE);
+      crt.color(ORANGE);
+      crt.draw('F30 G30 H30 E30');
+    },
+  };
+  for (const [name, shape] of Object.entries(shapes)) {
+    const { runtime, pixel } = loadCrtRuntime();
+    shape(runtime);
+    const [x, y] = name === 'draw' ? [80, 100] : name === 'pie slice' ? [100, 90] : [100, 100];
+    runtime.paint(x, y, FILL, ORANGE);
+    assert(pixel(x, y) === '#0000ff', `${name}: the inside was not filled`);
+    assert(pixel(0, 0) === '#000000', `${name}: the colour leaked out`);
+    assert(pixel(319, 199) === '#000000', `${name}: the colour leaked out`);
+  }
+});
+
+test('PAINT stops at see-through borders', () => {
+  const FILL = (0xff << 24) | 0x0000ff;
+  for (const alpha of [0x20, 0x80, 0xf0]) {
+    const border = ((alpha << 24) | 0xffc800) >>> 0;
+    const shapes = {
+      circle: (crt) => crt.circle(100, 100, 40, border),
+      box: (crt) => crt.line(60, 60, 140, 140, border, true, false),
+      // The corners are drawn twice, so their colour is stronger.
+      triangle(crt) {
+        crt.line(100, 40, 150, 131, border);
+        crt.line(150, 131, 47, 120, border);
+        crt.line(47, 120, 100, 40, border);
+      },
+    };
+    for (const [name, shape] of Object.entries(shapes)) {
+      for (const background of [0, 7]) {
+        const { runtime, pixel } = loadCrtRuntime();
+        runtime.line(0, 0, 319, 199, background, true, true);
+        const outside = pixel(0, 0);
+        shape(runtime);
+        runtime.paint(100, 100, FILL, border);
+        const label = `${name}, alpha ${alpha}, background ${background}`;
+        assert(pixel(100, 100) === '#0000ff', `${label}: the inside was not filled`);
+        assert(pixel(0, 0) === outside, `${label}: the colour leaked out`);
+      }
+    }
+  }
+
+  // Nearly invisible: the background itself must not count as the border.
+  const { runtime, pixel } = loadCrtRuntime();
+  runtime.paint(100, 100, FILL, 0x01ffc800);
+  assert(pixel(100, 100) === '#0000ff', 'an almost invisible border blocked the fill');
+});
+
+test('PAINT fills the whole screen', () => {
+  const { runtime, pixel } = loadCrtRuntime();
+  runtime.paint(160, 100, ORANGE);
+  for (const [x, y] of [[0, 0], [319, 0], [0, 199], [319, 199], [160, 100]]) {
+    assert(pixel(x, y) === '#ffc800', `(${x}, ${y}) is ${pixel(x, y)}`);
+  }
+});
+
+test('CIRCLE arcs run counter-clockwise, and LINE covers both corners', () => {
+  const { runtime, pixel } = loadCrtRuntime();
+  runtime.circle(100, 100, 40, ORANGE, false, 0, Math.PI / 2);
+  assert(pixel(120, 65) === '#ffc800', 'the arc from 0 to 90 degrees is at the top right');
+  assert(pixel(80, 135) === '#000000', 'nothing is drawn at the bottom left');
+  assert(pixel(100, 100) === '#000000', 'positive angles draw no lines to the centre');
+  runtime.circle(100, 100, 20, ORANGE, false, (3 * Math.PI) / 2, Math.PI / 2);
+  assert(pixel(120, 100) === '#ffc800', 'the arc from 270 to 90 degrees passes angle 0');
+  assert(pixel(80, 100) === '#000000', 'the arc from 270 to 90 degrees leaves out the left');
+
+  runtime.line(200, 10, 210, 20, ORANGE, true, true);
+  assert(pixel(210, 20) === '#ffc800' && pixel(211, 20) === '#000000', 'BF covers its corners');
+  runtime.line(230, 20, 220, 10, ORANGE, true, false);
+  assert(pixel(230, 20) === '#ffc800' && pixel(225, 15) === '#000000', 'B draws an outline');
+  runtime.line(-1e9, 50, 1e9, 50, ORANGE);
+  assert(pixel(0, 50) === '#ffc800' && pixel(319, 50) === '#ffc800', 'long lines are cut');
+});
+
+test('CRT text uses 32-bit colours, and COLOR keeps what it leaves out', () => {
+  const { runtime, printed } = loadCrtRuntime();
+  runtime.color(ORANGE, -1);
+  runtime.print('a', true);
+  runtime.color(undefined, 1);
+  runtime.print('b', true);
+  runtime.color(4, undefined);
+  runtime.print('c', true);
+  assertEqualLists(printed(), ['a #ffc800 #ffffff', 'b #ffc800 #3388FF', 'c #DD3333 #3388FF']);
+});
 
 test('WebviewManager module exports event helpers', () => {
   const { WebviewManager } = loadWebviewManager();
