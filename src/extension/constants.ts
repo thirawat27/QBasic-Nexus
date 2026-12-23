@@ -45,6 +45,7 @@ const COMMANDS = Object.freeze({
   SHOW_SYSTEM_QUICK_ACTIONS: 'qbasic-nexus.configureSystem',
   SELECT_COMPILER_PATH: 'qbasic-nexus.selectCompilerPath',
   SELECT_COMPILER_ARGS: 'qbasic-nexus.selectCompilerArgs',
+  OPEN_HELP: 'qbasic-nexus.openHelp',
   SHOW_STATS: 'qbasic-nexus.showCodeStats',
   REMOVE_LINE_NUMBERS: 'qbasic-nexus.removeLineNumbers',
   RENUMBER_LINES: 'qbasic-nexus.renumberLines',

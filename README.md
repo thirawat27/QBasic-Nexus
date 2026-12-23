@@ -1088,6 +1088,7 @@ Powerful utilities to manage and enhance your QBasic code.
 
 - **Line Number Management** - Remove or renumber line numbers with customizable start and step values (perfect for legacy code migration).
 - **ASCII & CP437 Character Chart Viewer** - Interactive full ASCII and CP437 reference table with decimal, hexadecimal, and character display. Built-in `CHR$()` insert workflow directly maps keys into your editor (Ctrl+Alt+A).
+- **Help for the Keyword at the Cursor** - Press `F1` to read the help page next to your code, as in the QB64 IDE. It comes from the `internal/help` folder of your QB64 or QB64-PE and links to the online wiki. A page that is not stored there opens in the wiki. In QBasic files this replaces `F1` for the Command Palette, which stays on `Ctrl+Shift+P`.
 - **Code Statistics Analyzer** - Get instant breakdown of codebase structure, modules, LOC, and loops using `QBasic Show Code Statistics 📊` (Ctrl+Shift+I).
 - **Auto-Format on Save** - Automatically capitalize keywords and standardize indentation (mimicking classic QBasic IDE behavior).
 - **Code Actions** - Quick fixes and refactoring suggestions directly in the editor.
@@ -1152,6 +1153,7 @@ Trigger these via the VS Code Command Palette (`Ctrl+Shift+P`)
 | **QBasic Configure System ⚙️**          | -              | Opens one quick picker for the extension's main adjustable settings.   |
 | **QBasic Run in Retro CRT 📺**           | -              | Forces the current file to run in the Webview Visualizer.              |
 | **QBasic Start Interactive Tutorial 🎮** | -              | Opens the 150-lesson interactive training terminal.                    |
+| **QBasic Open Help for Keyword 📖**      | `F1`           | Opens the QB64 / QB64-PE help page of the keyword at the cursor.       |
 | **QBasic Show Code Statistics 📊**       | `Ctrl+Shift+I` | Provides an instant breakdown of line counts, loops, and SUBs.         |
 | **QBasic Remove Line Numbers 🔢**        | `Ctrl+Alt+R`   | Removes line numbers, except those that code jumps to.                 |
 | **QBasic Renumber Lines 🔄**             | `Ctrl+Alt+N`   | Renumbers lines and updates every `GOTO`, `GOSUB`, `THEN` and so on.   |

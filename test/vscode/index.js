@@ -283,6 +283,33 @@ async function run() {
     return warnings[0].message;
   });
 
+  await test('F1 opens the help page of the keyword at the cursor', async () => {
+    if (!process.env.QB64_PATH) return 'skipped: QB64_PATH is not set';
+    const document = await vscode.workspace.openTextDocument({ language: 'qbasic', content: 'x& = _NEWIMAGE(1, 1, 32)' });
+    const editor = await vscode.window.showTextDocument(document);
+    editor.selection = new vscode.Selection(0, 8, 0, 8);
+    await vscode.commands.executeCommand('qbasic-nexus.openHelp');
+    const tab = await waitFor(() =>
+      vscode.window.tabGroups.all.flatMap((group) => group.tabs).find((item) => /_NEWIMAGE\.md/.test(item.label)),
+    );
+    const page = await vscode.workspace.openTextDocument(vscode.Uri.parse('qbasic-help:/_NEWIMAGE.md'));
+    assert(/## Syntax/.test(page.getText()) && /\/wiki\//.test(page.getText()), page.getText().slice(0, 200));
+    // Impatient presses and a focus that has moved on open no second page.
+    const press = async () => {
+      const code = await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+      code.selection = new vscode.Selection(0, 8, 0, 8);
+      return vscode.commands.executeCommand('qbasic-nexus.openHelp');
+    };
+    await press();
+    const pressed = press();
+    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
+    await pressed;
+    await sleep(500);
+    const pages = vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((item) => /_NEWIMAGE\.md/.test(item.label));
+    assert(pages.length === 1, `${pages.length} help pages are open`);
+    return tab.label;
+  });
+
   await test('build task compiles with QB64', async () => {
     const doc = await open('build-ok.bas');
     const tasks = await vscode.tasks.fetchTasks({ type: 'qb64' });

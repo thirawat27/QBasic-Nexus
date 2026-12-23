@@ -2,6 +2,12 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [Unreleased]
+
+### ✨ New Features
+
+- **Press `F1` on a keyword to open its help page** next to the code, as in the QB64 IDE ([#20](https://github.com/thirawat27/QBasic-Nexus/issues/20)). The page comes from the QB64 or QB64-PE that you use, or from the online wiki when it is not stored there. In QBasic files `F1` no longer opens the Command Palette; `Ctrl+Shift+P` still does.
+
 ## [2.0.6] - 2026-12-23
 
 ### 🐛 Bug Fixes

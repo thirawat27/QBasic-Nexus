@@ -32,7 +32,7 @@
         "lint": "eslint .",
         "lint:fix": "eslint . --fix",
         "pretest": "npm run lint && npm run compile",
-        "test": "npm run test:compiler && npm run test:run && npm run test:variables && npm run test:features && npm run test:integration && npm run test:deep && npm run test:autodetect && npm run test:qb64diagnostics && npm run test:qb64pe && npm run test:languagefeatures && npm run test:debugger && npm run test:insights && npm run test:programs && npm run test:qb64results && npm run test:workspace && npm run test:webview && npm run test:tutorial && npm run test:todo && npm run test:optimizations && npm run test:executables && npm run test:workersettings && npm run test:systemsettings && npm run test:hotpath && npm run test:configcache && npm run test:cacheintegrity && npm run test:processtimeout && npm run test:regressions",
+        "test": "npm run test:compiler && npm run test:run && npm run test:variables && npm run test:features && npm run test:integration && npm run test:deep && npm run test:autodetect && npm run test:qb64diagnostics && npm run test:qb64pe && npm run test:languagefeatures && npm run test:debugger && npm run test:insights && npm run test:programs && npm run test:qb64results && npm run test:workspace && npm run test:webview && npm run test:tutorial && npm run test:todo && npm run test:optimizations && npm run test:executables && npm run test:workersettings && npm run test:systemsettings && npm run test:hotpath && npm run test:configcache && npm run test:cacheintegrity && npm run test:processtimeout && npm run test:regressions && npm run test:help",
         "benchmark": "npm run benchmark:compiler && npm run benchmark:editor",
         "benchmark:compiler": "node out/test/benchmark-compiler.js",
         "benchmark:editor": "node out/test/benchmark-editor.js",
@@ -56,7 +56,8 @@
         "test:cacheintegrity": "node out/test/test-compiler-cache-integrity.js",
         "test:processtimeout": "node out/test/test-process-timeout.js",
         "test:regressions": "node out/test/test-regressions.js",
-        "test:all": "npm run test:compiler && npm run test:run && npm run test:variables && npm run test:features && npm run test:integration && npm run test:deep && npm run test:autodetect && npm run test:qb64diagnostics && npm run test:qb64pe && npm run test:languagefeatures && npm run test:debugger && npm run test:insights && npm run test:programs && npm run test:qb64results && npm run test:workspace && npm run test:webview && npm run test:tutorial && npm run test:todo && npm run test:optimizations && npm run test:executables && npm run test:workersettings && npm run test:systemsettings && npm run test:hotpath && npm run test:configcache && npm run test:cacheintegrity && npm run test:processtimeout && npm run test:regressions && npm run benchmark",
+        "test:help": "node out/test/test-help.js",
+        "test:all": "npm run test:compiler && npm run test:run && npm run test:variables && npm run test:features && npm run test:integration && npm run test:deep && npm run test:autodetect && npm run test:qb64diagnostics && npm run test:qb64pe && npm run test:languagefeatures && npm run test:debugger && npm run test:insights && npm run test:programs && npm run test:qb64results && npm run test:workspace && npm run test:webview && npm run test:tutorial && npm run test:todo && npm run test:optimizations && npm run test:executables && npm run test:workersettings && npm run test:systemsettings && npm run test:hotpath && npm run test:configcache && npm run test:cacheintegrity && npm run test:processtimeout && npm run test:regressions && npm run test:help && npm run benchmark",
         "generate:snippets": "node scripts/generate-snippets.js",
         "package": "vsce package",
         "publish": "vsce publish",
@@ -163,6 +164,11 @@
                 "icon": "$(mortar-board)"
             },
             {
+                "command": "qbasic-nexus.openHelp",
+                "title": "QBasic Open Help for Keyword 📖",
+                "icon": "$(book)"
+            },
+            {
                 "command": "qbasic-nexus.showCodeStats",
                 "title": "QBasic Show Code Statistics 📊",
                 "icon": "$(graph)"
@@ -241,6 +247,11 @@
                     "group": "1_qbasic@3"
                 },
                 {
+                    "command": "qbasic-nexus.openHelp",
+                    "when": "resourceLangId == qbasic",
+                    "group": "1_qbasic@0"
+                },
+                {
                     "command": "qbasic-nexus.startTutorial",
                     "when": "resourceLangId == qbasic",
                     "group": "1_qbasic@4"
@@ -301,6 +312,11 @@
                 "command": "qbasic-nexus.compile",
                 "key": "ctrl+shift+b",
                 "when": "resourceLangId == qbasic"
+            },
+            {
+                "command": "qbasic-nexus.openHelp",
+                "key": "f1",
+                "when": "editorTextFocus && resourceLangId == qbasic"
             },
             {
                 "command": "qbasic-nexus.showCodeStats",

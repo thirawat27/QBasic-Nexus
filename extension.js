@@ -61,6 +61,7 @@ const {
   showAsciiChart,
   insertChrFromAsciiChart,
 } = require('./src/extension/asciiChart');
+const { HELP_SCHEME, helpContentProvider, openHelp } = require('./src/extension/helpCommand');
 const { getWebviewManager } = require('./src/extension/lazyModules');
 const { getIncrementalLinter } = require('./src/managers/IncrementalLinter');
 const { workspaceAnalyzer } = require('./src/shared/workspaceAnalysis');
@@ -335,6 +336,8 @@ async function activate(context) {
       tm.setWebviewManager(getWebviewManager());
       return tm.startTutorial(state.extensionContext);
     }),
+    vscode.commands.registerCommand(COMMANDS.OPEN_HELP, openHelp),
+    vscode.workspace.registerTextDocumentContentProvider(HELP_SCHEME, helpContentProvider),
     vscode.commands.registerCommand(COMMANDS.SHOW_STATS, showCodeStatsDetail),
     vscode.commands.registerCommand(
       COMMANDS.REMOVE_LINE_NUMBERS,
