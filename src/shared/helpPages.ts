@@ -32,6 +32,20 @@ function wikiUrl(page, isQB64PE = true) {
     .replace(/[()]/g, (char) => (char === '(' ? '%28' : '%29'));
 }
 
+/** The page of an address of the wiki, or null for any other address. */
+function pageOfWikiUrl(url, isQB64PE = true) {
+  const wiki = isQB64PE ? QB64PE_WIKI : QB64_WIKI;
+  if (!String(url).startsWith(wiki)) return null;
+  try {
+    // The second underscore of OPTION__EXPLICIT belongs to the name.
+    const withSpaces = (text) => decodeURIComponent(text).replace(/([^_])_/g, '$1 ');
+    const [name, part] = url.slice(wiki.length).split('#');
+    return (isQB64PE ? withSpaces(name) : decodeURIComponent(name)) + (part ? `#${withSpaces(part)}` : '');
+  } catch {
+    return null;
+  }
+}
+
 /** links.bin has lines like MID$,MID$ (statement). */
 function parseHelpLinks(text): [string, string][] {
   return String(text)
@@ -217,6 +231,7 @@ export {
   findHelpPages,
   linkMarkdownPages,
   markdownFileName,
+  pageOfWikiUrl,
   parseHelpLinks,
   wikiTextFileName,
   wikiTextToMarkdown,

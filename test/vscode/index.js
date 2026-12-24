@@ -283,31 +283,57 @@ async function run() {
     return warnings[0].message;
   });
 
+  const helpTabs = () =>
+    vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => tab.input instanceof vscode.TabInputWebview);
+  const pressF1 = async (document, column) => {
+    const code = await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+    code.selection = new vscode.Selection(0, column, 0, column);
+    return vscode.commands.executeCommand('qbasic-nexus.openHelp');
+  };
+
   await test('F1 opens the help page of the keyword at the cursor', async () => {
     if (!process.env.QB64_PATH) return 'skipped: QB64_PATH is not set';
-    const document = await vscode.workspace.openTextDocument({ language: 'qbasic', content: 'x& = _NEWIMAGE(1, 1, 32)' });
-    const editor = await vscode.window.showTextDocument(document);
-    editor.selection = new vscode.Selection(0, 8, 0, 8);
-    await vscode.commands.executeCommand('qbasic-nexus.openHelp');
-    const tab = await waitFor(() =>
-      vscode.window.tabGroups.all.flatMap((group) => group.tabs).find((item) => /_NEWIMAGE\.md/.test(item.label)),
-    );
-    const page = await vscode.workspace.openTextDocument(vscode.Uri.parse('qbasic-help:/_NEWIMAGE.md'));
-    assert(/## Syntax/.test(page.getText()) && /\/wiki\//.test(page.getText()), page.getText().slice(0, 200));
+    const document = await vscode.workspace.openTextDocument({ language: 'qbasic', content: 'x& = _NEWIMAGE(1, 1, 32): CLS' });
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await pressF1(document, 8);
+    const tab = await waitFor(() => helpTabs().find((item) => /_NEWIMAGE/.test(item.label)));
     // Impatient presses and a focus that has moved on open no second page.
-    const press = async () => {
-      const code = await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
-      code.selection = new vscode.Selection(0, 8, 0, 8);
-      return vscode.commands.executeCommand('qbasic-nexus.openHelp');
-    };
-    await press();
-    const pressed = press();
+    // A link in the page opens in the same tab, and so does the way back.
+    const loaded = Object.keys(require.cache).find((file) => /[\\/]helpCommand\.js$/.test(file));
+    const { openHelpLink } = require(loaded);
+    await openHelpLink({ url: 'https://github.com/QB64Official/qb64/wiki/SELECT-CASE' });
+    await waitFor(() => helpTabs().map((item) => item.label).join() === 'SELECT-CASE');
+    await openHelpLink({ back: true });
+    await waitFor(() => helpTabs().map((item) => item.label).join() === '_NEWIMAGE');
+    const pressed = pressF1(document, 8);
     await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
     await pressed;
     await sleep(500);
-    const pages = vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((item) => /_NEWIMAGE\.md/.test(item.label));
-    assert(pages.length === 1, `${pages.length} help pages are open`);
+    assert(helpTabs().length === 1, `${helpTabs().length} help pages are open`);
     return tab.label;
+  });
+
+  await test('The help page stays in the window it was moved to', async () => {
+    if (!process.env.QB64_PATH) return 'skipped: QB64_PATH is not set';
+    const document = await vscode.workspace.openTextDocument({ language: 'qbasic', content: 'x& = _NEWIMAGE(1, 1, 32): CLS' });
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await pressF1(document, 8);
+    await waitFor(() => helpTabs().find((item) => /_NEWIMAGE/.test(item.label)));
+    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
+    await vscode.commands.executeCommand('workbench.action.moveEditorToNewWindow');
+    await sleep(1500);
+    // An empty group stays between the code and the window of the page.
+    await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+    await vscode.commands.executeCommand('workbench.action.splitEditorRight');
+    await sleep(500);
+    const column = helpTabs()[0]?.group.viewColumn;
+    await pressF1(document, 27);
+    const tab = await waitFor(() => helpTabs().find((item) => /CLS/.test(item.label)));
+    await sleep(500);
+    const places = helpTabs().map((item) => `${item.label} in ${item.group.viewColumn}`).join(', ');
+    assert(helpTabs().length === 1 && tab.group.viewColumn === column, `page was in ${column}, now: ${places}`);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    return places;
   });
 
   await test('build task compiles with QB64', async () => {

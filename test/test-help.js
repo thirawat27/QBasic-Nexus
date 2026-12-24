@@ -9,6 +9,7 @@ const {
   findHelpPages,
   linkMarkdownPages,
   markdownFileName,
+  pageOfWikiUrl,
   parseHelpLinks,
   wikiTextFileName,
   wikiTextToMarkdown,
@@ -60,6 +61,14 @@ test('Addresses of pages go to the wiki of the compiler', () => {
       'https://github.com/QB64Official/qb64/wiki/_NEWIMAGE',
     ],
   );
+});
+
+test('An address of the wiki leads back to the page and its file', () => {
+  const pages = ['MID$ (statement)', '_NEWIMAGE', 'OPTION _EXPLICIT', 'SELECT CASE', 'ERROR Codes#Other Errors'];
+  assertEqual(pages.map((page) => pageOfWikiUrl(wikiUrl(page))), pages);
+  const names = ['MID$ (statement)', '_NEWIMAGE', 'OPTION _EXPLICIT', 'SELECT CASE'];
+  assertEqual(names.map((page) => markdownFileName(pageOfWikiUrl(wikiUrl(page, false), false))), names.map(markdownFileName));
+  assertEqual(['https://example.com/PRINT', wikiUrl('PRINT', false), `${wikiUrl('PRINT')}%`].map((url) => pageOfWikiUrl(url)), [null, null, null]);
 });
 
 test('A keyword finds its pages, its own page first and each page once', () => {

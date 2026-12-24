@@ -1,9 +1,12 @@
 /**
  * QBasic Nexus - Help
  * Opens the help page of the keyword at the cursor, as F1 does in the IDE of
- * QB64: from the folder of the compiler, or else the wiki.
+ * QB64: from the folder of the compiler, or else the wiki. The page has a panel
+ * of its own, as the Markdown preview of VS Code sends the links between pages
+ * to the browser and does not stay in a window it was moved to.
  */
 
+import crypto = require('crypto');
 import fs = require('fs');
 import path = require('path');
 import vscode = require('vscode');
@@ -18,17 +21,24 @@ import {
   findHelpPages,
   linkMarkdownPages,
   markdownFileName,
+  pageOfWikiUrl,
   parseHelpLinks,
   wikiTextFileName,
   wikiTextToMarkdown,
   wikiUrl,
 } from '../shared/helpPages';
 
-const HELP_SCHEME = 'qbasic-help';
 const KEYWORD_SEARCH_ENTRIES = buildKeywordSearchEntries(KEYWORDS);
 
-/** Text of the open help pages, by address. */
-const pageTexts = new Map<string, string>();
+let helpPanel: vscode.WebviewPanel | null = null;
+/** The pages shown before, for the way back, and the page shown now. */
+let shownPages: HelpPage[] = [];
+
+interface HelpPage {
+  page: string;
+  folder: string | null;
+  isQB64PE: boolean;
+}
 
 const readText = (file) => fs.promises.readFile(file, 'utf8').catch(() => null);
 
@@ -80,28 +90,104 @@ async function openHelp() {
   const page = await choosePage(editor.document, editor.selection.active, links);
   if (!page) return;
 
-  const [name] = page.split('#');
+  // Like "Beside", but of the code, as the focus may have moved on by now.
+  await showPage({ page, folder, isQB64PE }, (editor.viewColumn || vscode.ViewColumn.One) + 1);
+}
+
+/** Shows a page in the panel, or in the browser when the compiler does not have it. */
+async function showPage(target: HelpPage, viewColumn = vscode.ViewColumn.Beside) {
+  const { page, folder, isQB64PE } = target;
+  const [name, part] = page.split('#');
   const text = folder && (await readText(path.join(folder, isQB64PE ? wikiTextFileName(name) : markdownFileName(name))));
-  const url = wikiUrl(page, isQB64PE);
   if (!text) {
-    await vscode.env.openExternal(vscode.Uri.parse(url, true));
+    await vscode.env.openExternal(vscode.Uri.parse(wikiUrl(page, isQB64PE), true));
     return;
   }
 
-  const uri = vscode.Uri.from({ scheme: HELP_SCHEME, path: `/${name.replace(/[/\\]/g, '-')}.md` });
-  const body = isQB64PE ? wikiTextToMarkdown(text) : linkMarkdownPages(text);
-  pageTexts.set(uri.toString(), `# ${name.replace(/[\\`*_<>[\]]/g, '\\$&')}\n\n[Open this page in the wiki](${url})\n\n${body}\n`);
-  // The page opens beside the active editor, which may be another one by now.
-  await vscode.window.showTextDocument(editor.document, { viewColumn: editor.viewColumn, selection: editor.selection });
-  await vscode.commands.executeCommand('markdown.showPreviewToSide', uri);
+  const body = await vscode.commands.executeCommand<string>(
+    'markdown.api.render',
+    isQB64PE ? wikiTextToMarkdown(text) : linkMarkdownPages(text),
+  );
+  if (shownPages[shownPages.length - 1]?.page === page) shownPages.pop();
+  shownPages.push(target);
+  if (helpPanel) helpPanel.reveal(undefined, true);
+  else helpPanel = createPanel(viewColumn);
+  helpPanel.title = name;
+  helpPanel.webview.html = pageHtml(helpPanel.webview, target, name, part, body);
 }
 
-const helpContentProvider = {
-  provideTextDocumentContent: (uri) => pageTexts.get(uri.toString()) || '',
-};
+function createPanel(viewColumn) {
+  const styles = vscode.extensions.getExtension('vscode.markdown-language-features')?.extensionUri;
+  const panel = vscode.window.createWebviewPanel(
+    'qbasicHelp',
+    'QBasic Help',
+    { viewColumn, preserveFocus: true },
+    { enableScripts: true, enableFindWidget: true, retainContextWhenHidden: true, localResourceRoots: styles ? [styles] : [] },
+  );
+  panel.webview.onDidReceiveMessage(openHelpLink);
+  panel.onDidDispose(() => {
+    helpPanel = null;
+    shownPages = [];
+  });
+  return panel;
+}
+
+/** A click in the page: on a link to another page, or on the way back. */
+async function openHelpLink({ url, back }: { url?: string; back?: boolean }) {
+  const current = shownPages[shownPages.length - 1];
+  if (!current) return;
+  if (back) {
+    if (shownPages.length < 2) return;
+    shownPages.pop();
+    await showPage(shownPages[shownPages.length - 1]);
+    return;
+  }
+  const page = pageOfWikiUrl(url, current.isQB64PE);
+  if (page) await showPage({ ...current, page });
+}
+
+const escapeHtml = (text) => String(text).replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`);
+
+function pageHtml(webview, { page, isQB64PE }: HelpPage, name, part, body) {
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const styles = vscode.extensions.getExtension('vscode.markdown-language-features')?.extensionUri;
+  const links = ['markdown.css', 'highlight.css'].map((file) =>
+    styles ? `<link rel="stylesheet" href="${webview.asWebviewUri(vscode.Uri.joinPath(styles, 'media', file))}">` : '',
+  );
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
+${links.join('\n')}
+<title>${escapeHtml(name)}</title>
+</head>
+<body>
+<h1>${escapeHtml(name)}</h1>
+<p>${shownPages.length > 1 ? '<a id="back" href="#">Back</a> | ' : ''}<a id="wiki" href="${escapeHtml(wikiUrl(page, isQB64PE))}">Open this page in the wiki</a></p>
+<main data-part="${escapeHtml(part || '')}">${body}</main>
+<script nonce="${nonce}">
+  const vscode = acquireVsCodeApi();
+  const wiki = ${JSON.stringify(wikiUrl('', isQB64PE))};
+  const main = document.querySelector('main');
+  // Before VS Code sees the click, as it opens every address in the browser.
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('a');
+    const url = link?.getAttribute('href') || '';
+    const back = link?.id === 'back';
+    if (!back && (link?.id === 'wiki' || !url.startsWith(wiki))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    vscode.postMessage(back ? { back } : { url });
+  }, true);
+  const part = main.dataset.part.toLowerCase();
+  if (part) [...main.querySelectorAll('h1, h2, h3, h4')].find((item) => item.textContent.trim().toLowerCase() === part)?.scrollIntoView();
+</script>
+</body>
+</html>`;
+}
 
 export {
-  HELP_SCHEME,
-  helpContentProvider,
   openHelp,
+  openHelpLink,
 };

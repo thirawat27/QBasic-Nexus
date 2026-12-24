@@ -1088,7 +1088,7 @@ Powerful utilities to manage and enhance your QBasic code.
 
 - **Line Number Management** - Remove or renumber line numbers with customizable start and step values (perfect for legacy code migration).
 - **ASCII & CP437 Character Chart Viewer** - Interactive full ASCII and CP437 reference table with decimal, hexadecimal, and character display. Built-in `CHR$()` insert workflow directly maps keys into your editor (Ctrl+Alt+A).
-- **Help for the Keyword at the Cursor** - Press `F1` to read the help page next to your code, as in the QB64 IDE. It comes from the `internal/help` folder of your QB64 or QB64-PE and links to the online wiki. A page that is not stored there opens in the wiki. In QBasic files this replaces `F1` for the Command Palette, which stays on `Ctrl+Shift+P`.
+- **Help for the Keyword at the Cursor** - Press `F1` to read the help page next to your code, as in the QB64 IDE. It comes from the `internal/help` folder of your QB64 or QB64-PE and links to the online wiki. A page that is not stored there opens in the wiki. Links between the pages work in the same tab, and you can move the page to another window: the next `F1` uses it there. In QBasic files this replaces `F1` for the Command Palette, which stays on `Ctrl+Shift+P`.
 - **Code Statistics Analyzer** - Get instant breakdown of codebase structure, modules, LOC, and loops using `QBasic Show Code Statistics 📊` (Ctrl+Shift+I).
 - **Auto-Format on Save** - Automatically capitalize keywords and standardize indentation (mimicking classic QBasic IDE behavior).
 - **Code Actions** - Quick fixes and refactoring suggestions directly in the editor.
