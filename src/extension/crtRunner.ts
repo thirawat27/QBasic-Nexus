@@ -6,7 +6,7 @@
  *  - Routes through the high-level Compiler wrapper which uses the tiered
  *    L1/L2 compilation cache (FNV-1a keyed).
  *  - Repeated runs on the same source skip re-tokenisation entirely.
- *  - Falls back to direct transpile() if Compiler is unavailable.
+ *  - The screen opens while the program compiles.
  */
 
 import vscode = require('vscode');
@@ -14,21 +14,8 @@ import path = require('path');
 import { CONFIG } from './constants';
 import { state } from './state';
 import { log } from './utils';
-import { getInternalTranspiler, getWebviewManager } from './lazyModules';
+import { getWebviewManager } from './lazyModules';
 import { getCompileWorkerClient } from '../managers/CompileWorkerClient';
-
-// Lazily required so we don't pay the require() cost on every activate()
-let _CompilerClass = null;
-function _getCompilerClass() {
-  if (_CompilerClass === undefined) return null;
-  if (_CompilerClass) return _CompilerClass;
-  try {
-    _CompilerClass = require('../compiler/compiler').Compiler;
-  } catch (_) {
-    _CompilerClass = undefined; // mark unavailable
-  }
-  return _CompilerClass || null;
-}
 
 async function runInCrt() {
   const editor = vscode.window.activeTextEditor;
@@ -41,54 +28,58 @@ async function runInCrt() {
   const sourceCode = document.getText();
   const fileName = path.basename(document.uri.fsPath);
 
+  // Start the worker and the screen now, while the file is saved and compiled.
+  getCompileWorkerClient().prepare();
+
   // Save if dirty
   if (document.isDirty) await document.save();
 
+  const webviewManager = getWebviewManager();
+  let openedPanel = null;
   try {
     log('Transpiling for CRT Webview...', 'info');
 
-    let jsCode;
+    // A program with known errors does not run, so it gets no empty screen.
+    const hasErrors = state.diagnosticCollection
+      ?.get(document.uri)
+      ?.some(({ severity }) => severity === vscode.DiagnosticSeverity.Error);
+    let opening = null;
+    if (!webviewManager.currentPanel && !hasErrors) {
+      opening = webviewManager.createOrShow(state.extensionContext.extensionUri);
+      openedPanel = webviewManager.currentPanel;
+    }
 
-    // ── Fast path: use persistent compile workers with per-worker caches ────
-    const Compiler = _getCompilerClass();
-    if (Compiler) {
-      const result = await getCompileWorkerClient().compile(
-        sourceCode,
-        {
-          sourcePath: document.uri.fsPath,
-          priority: 100,
-        },
-        {
-          target: 'web',
-          cache: true,
-          optimizationLevel: 2,
-        },
-      );
-
-      if (!result.isSuccess()) {
-        const msg = result.getErrors().map((e) => e.message).join('; ');
-        throw new Error(msg || 'Compilation failed');
-      }
-
-      jsCode = result.getCode();
-      const meta = result.getMetadata();
-      if (meta.cached) {
-        log(`CRT: cache hit (age ${meta.cacheAge}ms)`, 'info');
-      } else {
-        log(`CRT: compiled in ${(meta.totalTime || 0).toFixed(1)}ms`, 'info');
-      }
-    } else {
-      // ── Fallback: direct transpile (no cache, legacy behaviour) ───────────
-      const InternalTranspiler = getInternalTranspiler();
-      const transpiler = new InternalTranspiler();
-      jsCode = transpiler.transpile(sourceCode, 'web', {
+    // Falls back to the compiler in this process when no worker can start.
+    const result = await getCompileWorkerClient().compile(
+      sourceCode,
+      {
         sourcePath: document.uri.fsPath,
-      });
+        priority: 100,
+      },
+      {
+        target: 'web',
+        cache: true,
+        optimizationLevel: 2,
+      },
+    );
+
+    if (!result.isSuccess()) {
+      const msg = result.getErrors().map((e) => e.message).join('; ');
+      throw new Error(msg || 'Compilation failed');
+    }
+
+    const meta = result.getMetadata();
+    if (meta.cached) {
+      log(`CRT: cache hit (age ${meta.cacheAge}ms)`, 'info');
+    } else {
+      log(`CRT: compiled in ${(meta.totalTime || 0).toFixed(1)}ms`, 'info');
     }
 
     // Launch Webview
-    await getWebviewManager().runCode(
-      jsCode,
+    await opening;
+    openedPanel = null;
+    await webviewManager.runCode(
+      result.getCode(),
       fileName,
       state.extensionContext.extensionUri,
       document.uri.fsPath,
@@ -96,6 +87,7 @@ async function runInCrt() {
 
     log('Launched Retro CRT 📺', 'success');
   } catch (error) {
+    if (openedPanel && webviewManager.currentPanel === openedPanel) openedPanel.dispose();
     vscode.window.showErrorMessage(`❌ Failed to run in CRT: ${error.message}`);
     log(`CRT Error: ${error.message}`, 'error');
   }

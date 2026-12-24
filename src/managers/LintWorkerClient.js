@@ -2,7 +2,6 @@
 
 const path = require('path');
 
-const InternalTranspiler = require('../compiler/parser');
 const {
   PooledWorkerClient,
   detectDefaultWorkerCount,
@@ -98,6 +97,8 @@ class LintWorkerClient extends PooledWorkerClient {
 
   _runFallbackForPending(pending) {
     if (!this._fallbackTranspiler) {
+      // Loaded here only: the worker has a copy of its own.
+      const InternalTranspiler = require('../compiler/parser');
       this._fallbackTranspiler = new InternalTranspiler();
     }
 

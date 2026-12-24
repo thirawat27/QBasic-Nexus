@@ -18,6 +18,9 @@
 const vscode = require('vscode');
 const { getLintWorkerClient } = require('./LintWorkerClient');
 
+/** How long a newer version of a file waits for a check that is running. */
+const MAX_WAIT_FOR_RUNNING_MS = 2000;
+
 /**
  * Per-document linting state.
  * @typedef {{
@@ -25,7 +28,10 @@ const { getLintWorkerClient } = require('./LintWorkerClient');
  *   lastLintVersion: number,
  *   pendingVersion: number | null,
  *   lastLength: number,
- *   lastDiagKey: string
+ *   lastDiagKey: string,
+ *   lastLintMs: number,
+ *   runningSince: number,
+ *   rerun: (() => void) | null
  * }} DocState
  */
 
@@ -82,12 +88,18 @@ class IncrementalLinter {
     // Optimized thresholds for better responsiveness
     // Small edits (tiny keystrokes) get a shorter delay for snappier feedback.
     // Large pastes / structural changes get the full baseDelay.
-    const adaptiveDelay =
+    const editDelay =
       lengthDiff <= 100
         ? Math.min(baseDelay, 100) // tiny edit → respond even faster
         : lengthDiff <= 500
         ? Math.min(baseDelay, 250) // medium edit → moderate delay
         : baseDelay; // large edit → full delay
+    // A large file takes a while to check: wait at least that long, so that
+    // checks do not take up all the time while someone types.
+    const adaptiveDelay = Math.max(
+      editDelay,
+      Math.min(baseDelay, state.lastLintMs),
+    );
 
     const scheduledVersion = document.version;
     state.pendingVersion = scheduledVersion;
@@ -131,6 +143,9 @@ class IncrementalLinter {
         pendingVersion: null,
         lastLength: 0,
         lastDiagKey: '',
+        lastLintMs: 0,
+        runningSince: 0,
+        rerun: null,
       });
     }
     return this._docStates.get(key);
@@ -143,6 +158,21 @@ class IncrementalLinter {
    * @param {DocState} state
    */
   async _runLint(document, collection, state, scheduledVersion) {
+    // A new request stops the worker, and starting another one takes longer
+    // than the rest of the running check: let that finish, then check the
+    // newest text. Only a check that takes very long is stopped.
+    const startedAt = Date.now();
+    if (state.runningSince && startedAt - state.runningSince < MAX_WAIT_FOR_RUNNING_MS) {
+      state.rerun = () => {
+        const isCurrent = this._docStates.get(document.uri.toString()) === state;
+        if (!isCurrent || state.pendingVersion !== scheduledVersion) return;
+        void this._runLint(document, collection, state, scheduledVersion);
+      };
+      return;
+    }
+    state.runningSince = startedAt;
+    state.rerun = null;
+
     try {
       const source = document.getText();
       const lineCount = document.lineCount;
@@ -152,6 +182,7 @@ class IncrementalLinter {
         cancelKey: document.uri.toString(),
         priority: 100,
       });
+      state.lastLintMs = Date.now() - startedAt;
 
       if (
         document.version !== scheduledVersion ||
@@ -202,6 +233,11 @@ class IncrementalLinter {
       console.error('[IncrementalLinter] Error:', err.message);
       if (state.pendingVersion === scheduledVersion) {
         state.pendingVersion = null;
+      }
+    } finally {
+      if (state.runningSince === startedAt) {
+        state.runningSince = 0;
+        state.rerun?.();
       }
     }
   }

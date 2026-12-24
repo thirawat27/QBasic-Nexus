@@ -179,6 +179,33 @@ test('comments, blank lines and spacing do not hide a clone', () => {
   assert.deepEqual(result.map((r) => [r.startLine, r.endLine]), [[0, 7]]);
 });
 
+test('each file is read once, however many procedures and runs there are', () => {
+  let reads = 0;
+  const makeFile = (file, count) => {
+    const lines = [];
+    for (let i = 0; i < count; i++) lines.push(`SUB P${i}_${file}`, `  x${i} = ${i}`, 'END SUB');
+    const counted = new Proxy(lines, {
+      get(target, key, receiver) {
+        if (key === '0') reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    return { file, analysis: { lines: counted } };
+  };
+  const readsFor = (count) => {
+    const files = [makeFile('a', count), makeFile('b', count)];
+    reads = 0;
+    assert.equal(findUnusedProcedures(files, 'a').length, count);
+    findDuplicateBlocks(files, 'a', 6);
+    const first = reads;
+    findUnusedProcedures(files, 'a');
+    findDuplicateBlocks(files, 'a', 6);
+    assert.equal(reads, first, 'a second run reads the lines again');
+    return first;
+  };
+  assert.equal(readsFor(50), readsFor(2));
+});
+
 // ── GOTO loops ──────────────────────────────────────────────────────────────
 
 test('backward GOTO loops become DO...LOOP', () => {

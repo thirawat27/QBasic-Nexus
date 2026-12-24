@@ -6,17 +6,7 @@
  * This is the single source of truth for deferred module access.
  */
 
-let _InternalTranspiler = null;
 let _WebviewManager = null;
-
-/**
- * Lazy-load and cache the InternalTranspiler class.
- * @returns {typeof import("../compiler/transpiler")}
- */
-function getInternalTranspiler() {
-  if (!_InternalTranspiler) _InternalTranspiler = require('../compiler/parser');
-  return _InternalTranspiler;
-}
 
 /**
  * Lazy-load and cache the WebviewManager class.
@@ -28,6 +18,5 @@ function getWebviewManager() {
 }
 
 export {
-  getInternalTranspiler,
   getWebviewManager,
 };

@@ -2,6 +2,20 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [Unreleased]
+
+### ⚡ Performance
+
+- **Opening VS Code with the extension takes less time and memory.** The compiler is no longer loaded in the editor process, and the worker of the Retro CRT starts when you first run a program there. The screen opens while the program compiles, so the first run is as fast as before.
+- **Large files and workspaces take much less work after each pause in typing.** Unused procedures, duplicate code and references read each file once instead of once per `SUB`.
+- **Errors in large files show up sooner while you type, with less work.** A check no longer writes the program it then throws away, and typing no longer stops a running check to start a new worker.
+- **Semantic colors** of large files are computed faster.
+
+### 🐛 Bug Fixes
+
+- **Links in a help page open the next page in the same tab** when your QB64 or QB64-PE has it, with a link back; other pages still open in the online wiki ([#20](https://github.com/thirawat27/QBasic-Nexus/issues/20)).
+- **The help page stays where you put it.** After you move it to another window or group, `F1` shows the next page there, and the cursor stays in your code.
+
 ## [2.0.7] - 2026-12-24
 
 ### ✨ New Features

@@ -817,6 +817,168 @@ test('PooledWorkerClient applies queue backpressure and falls back when queue is
   }
 });
 
+/** Loads a module of its own, with other modules in place of those it asks for. */
+function loadWithMocks(file, mocks) {
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    return request in mocks ? mocks[request] : originalLoad.call(this, request, parent, isMain);
+  };
+  const modulePath = require.resolve(file);
+  delete require.cache[modulePath];
+  try {
+    return require(modulePath);
+  } finally {
+    Module._load = originalLoad;
+  }
+}
+
+test('The compiler is not loaded on the main thread before it is needed', async () => {
+  const { execFileSync } = require('child_process');
+  const managers = ['CompileWorkerClient', 'LintWorkerClient'].map((name) =>
+    require.resolve(`../src/managers/${name}`),
+  );
+  const script = `for (const file of ${JSON.stringify(managers)}) require(file);
+    console.log(Object.keys(require.cache).filter((file) => /[\\\\/]compiler[\\\\/]/.test(file)).length);`;
+  const loaded = execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' }).trim();
+  assert(loaded === '0', `Expected no compiler modules, got ${loaded}`);
+});
+
+test('IncrementalLinter waits for a pause when checking the file takes long', async () => {
+  const { IncrementalLinter } = loadWithMocks('../src/managers/IncrementalLinter', { vscode: {} });
+
+  const originalSetTimeout = global.setTimeout;
+  const delays = [];
+  global.setTimeout = (_fn, delay) => {
+    delays.push(delay);
+    return undefined;
+  };
+  try {
+    const linter = new IncrementalLinter();
+    const doc = { uri: { toString: () => 'file:///a.bas' }, languageId: 'qbasic', version: 1, getText: () => 'x' };
+    for (const lastLintMs of [10, 240, 9000]) {
+      linter._getOrCreateState('file:///a.bas').lastLintMs = lastLintMs;
+      doc.version++;
+      delays.length = 0;
+      linter.schedule(doc, { set() {} }, 500);
+      const expected = { 10: 100, 240: 240, 9000: 500 }[lastLintMs];
+      assert(delays[0] === expected, `Expected ${expected} ms after a ${lastLintMs} ms check, got ${delays[0]}`);
+    }
+  } finally {
+    global.setTimeout = originalSetTimeout;
+  }
+});
+
+test('A running check finishes, then only the newest text is checked', async () => {
+  const requests = [];
+  const client = {
+    prepare() {},
+    dispose() {},
+    lint: (source) => new Promise((resolve) => requests.push({ source, finish: () => resolve([]) })),
+  };
+  const { IncrementalLinter } = loadWithMocks('../src/managers/IncrementalLinter', {
+    vscode: {},
+    './LintWorkerClient': { getLintWorkerClient: () => client },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
+  const linter = new IncrementalLinter();
+  const doc = {
+    uri: { fsPath: 'a.bas', toString: () => 'file:///a.bas' },
+    languageId: 'qbasic',
+    version: 0,
+    lineCount: 1,
+    getText: () => `text ${doc.version}`,
+  };
+  const type = async () => {
+    doc.version++;
+    linter.schedule(doc, { set() {} }, 1);
+    await settle();
+  };
+
+  await type();
+  await type();
+  await type();
+  assert(requests.length === 1, `Expected the running check alone, got ${requests.length}`);
+  requests[0].finish();
+  await settle();
+  assert(requests.length === 2 && requests[1].source === 'text 3', 'Expected one more check, of the newest text');
+  requests[1].finish();
+  await settle();
+  const state = linter._docStates.get('file:///a.bas');
+  assert(state.lastLintVersion === 3 && state.pendingVersion === null, 'Expected the result of the newest text');
+
+  // A file closed meanwhile is not checked again.
+  await type();
+  await type();
+  linter.removeDocument('file:///a.bas');
+  requests[2].finish();
+  await settle();
+  assert(requests.length === 3, `Expected no check of a closed file, got ${requests.length}`);
+
+  // A check that hangs does not hold up the next one for ever.
+  await type();
+  linter._docStates.get('file:///a.bas').runningSince -= 10_000;
+  await type();
+  assert(requests.length === 5, `Expected a new check after a long one, got ${requests.length}`);
+  linter.dispose();
+});
+
+test('The CRT screen opens while the program compiles, and closes if it cannot run', async () => {
+  const run = async ({ errors = [], compiles = true, isOpen = false }) => {
+    const events = [];
+    const makePanel = () => ({
+      dispose() {
+        events.push('dispose');
+        manager.currentPanel = null;
+      },
+    });
+    const manager = {
+      currentPanel: isOpen ? makePanel() : null,
+      async createOrShow() {
+        events.push('open');
+        manager.currentPanel = makePanel();
+      },
+      async runCode(code) {
+        events.push(`run ${code}`);
+      },
+    };
+    const result = {
+      isSuccess: () => compiles,
+      getErrors: () => [{ message: 'bad' }],
+      getCode: () => 'js',
+      getMetadata: () => ({}),
+    };
+    const client = {
+      prepare: () => events.push('prepare'),
+      async compile() {
+        events.push('compile');
+        return result;
+      },
+    };
+    const document = { languageId: 'qbasic', uri: { fsPath: 'a.bas' }, getText: () => 'CLS', isDirty: false };
+    const { runInCrt } = loadWithMocks('../src/extension/crtRunner', {
+      vscode: {
+        window: { activeTextEditor: { document }, showErrorMessage: () => events.push('message') },
+        DiagnosticSeverity: { Error: 0 },
+      },
+      './constants': { CONFIG: { LANGUAGE_ID: 'qbasic' } },
+      './state': { state: { extensionContext: {}, diagnosticCollection: { get: () => errors } } },
+      './utils': { log() {} },
+      './lazyModules': { getWebviewManager: () => manager },
+      '../managers/CompileWorkerClient': { getCompileWorkerClient: () => client },
+    });
+    await runInCrt();
+    return events.join(', ');
+  };
+  const check = async (options, expected) => {
+    const actual = await run(options);
+    assert(actual === expected, `Expected "${expected}", got "${actual}"`);
+  };
+  await check({}, 'prepare, open, compile, run js');
+  await check({ compiles: false }, 'prepare, open, compile, dispose, message');
+  await check({ compiles: false, errors: [{ severity: 0 }] }, 'prepare, compile, message');
+  await check({ compiles: false, isOpen: true }, 'prepare, compile, message');
+});
+
 async function run() {
   for (const { name, fn } of tests) {
     try {

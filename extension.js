@@ -137,6 +137,7 @@ async function activate(context) {
     CONFIG.LINT_WORKER_REQUEST_TIMEOUT_MS,
   ];
 
+  // The next request starts a worker with the new settings.
   function recycleWorkerClients() {
     try {
       getCompileWorkerClient().dispose();
@@ -149,20 +150,6 @@ async function activate(context) {
     } catch {
       // Ignore failures and let lint path fallback safely.
     }
-
-    setTimeout(() => {
-      try {
-        getCompileWorkerClient().prepare();
-      } catch {
-        // Safe fallback: compile commands still work on the main thread path.
-      }
-
-      try {
-        getLintWorkerClient().prepare?.();
-      } catch {
-        // Safe fallback: lint requests still work via in-process fallback.
-      }
-    }, 0);
   }
 
   // Initialize diagnostic collection
@@ -556,7 +543,6 @@ async function activate(context) {
     updateCodeStats(doc);
   }
 
-  recycleWorkerClients();
   void refreshCompilerIdentity();
 
   const activationTime = Date.now() - startTime;

@@ -6,6 +6,9 @@
 const IDENTIFIER_RE_SOURCE = String.raw`[A-Za-z_][A-Za-z0-9_]*(?:~?(?:%%|&&|##|%&|[$%!#&]))?`;
 const TYPE_SUFFIX_RE = /(?:~?(?:%%|&&|##|%&|[$%!#&]))$/;
 
+/** Most lines have no string and no comment, and stay as they are. */
+const STRING_OR_COMMENT_RE = /["']|REM/i;
+
 /**
  * Return the line with string-literal contents and comments replaced by
  * spaces. Column positions are preserved, so offsets found in the masked text
@@ -15,6 +18,7 @@ const TYPE_SUFFIX_RE = /(?:~?(?:%%|&&|##|%&|[$%!#&]))$/;
  */
 function maskCode(line = '') {
   const text = String(line);
+  if (!STRING_OR_COMMENT_RE.test(text)) return text;
   let out = '';
   let inString = false;
 
@@ -108,6 +112,7 @@ function splitArguments(text, offset = 0) {
 }
 
 export {
+  STRING_OR_COMMENT_RE,
   maskCode,
   normalizeName,
   makeIdentifierScanner,

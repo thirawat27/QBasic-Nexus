@@ -3,15 +3,6 @@
 const path = require('path');
 
 const {
-  Compiler,
-  CompilationResult,
-  DEFAULT_OPTIONS,
-} = require('../compiler/compiler');
-const {
-  DiagnosticCollector,
-  ErrorCategory,
-} = require('../compiler/error-recovery');
-const {
   PooledWorkerClient,
   detectDefaultWorkerCount,
 } = require('./PooledWorkerClient');
@@ -56,7 +47,11 @@ function getCompileWorkerRuntimeOptions() {
   };
 }
 
+// The compiler is loaded on the first use: most sessions never run a program
+// in the CRT, and the worker has a copy of its own.
 function hydrateCompilationResult(payload = {}) {
+  const { CompilationResult } = require('../compiler/compilation-result');
+  const { DiagnosticCollector, ErrorCategory } = require('../compiler/error-recovery');
   const diagnostics = new DiagnosticCollector();
   const allDiagnostics = Array.isArray(payload.diagnostics)
     ? payload.diagnostics
@@ -144,6 +139,7 @@ class CompileWorkerClient extends PooledWorkerClient {
   }
 
   _runFallbackForPending(pending) {
+    const { Compiler, DEFAULT_OPTIONS } = require('../compiler/compiler');
     const normalizedCompilerOptions = {
       ...DEFAULT_OPTIONS,
       ...pending.compilerOptions,

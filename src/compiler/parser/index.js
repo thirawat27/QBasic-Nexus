@@ -15,7 +15,7 @@ const {
  * Parser methods live in core.js, ast.js, ... and are mixed into the
  * prototype below, so the class body alone does not declare them.
  * @typedef {Parser & {parse(): string, errors: Array<any>,
- *   _init(tokens: any[], target: string, options: object): void}} MixedParser
+ *   _init(tokens: any[], target: string, options: object): void, check(): object}} MixedParser
  */
 
 class Parser {
@@ -173,7 +173,7 @@ class InternalTranspiler {
     if (!Array.isArray(tokens) || tokens.length === 0) return [];
     try {
       const parser = createParser(tokens, 'node');
-      parser.parse();
+      parser.check();
       return parser.errors || [];
     } catch (e) {
       return [{ line: 0, message: `Parser error: ${e.message}`, column: 0 }];

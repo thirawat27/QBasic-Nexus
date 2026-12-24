@@ -50,6 +50,7 @@ export interface CallArgument {
 }
 
 const procedureCache = new WeakMap<object, Procedure[]>();
+const calledNamesCache = new WeakMap<object, Set<string>>();
 
 function parseParameters(paramText: string | undefined): string[] {
   if (!paramText || !paramText.trim()) return [];
@@ -145,6 +146,7 @@ function findCallSites(
   const fromLine = Math.max(0, options.fromLine ?? 0);
   const toLine = Math.min(lines.length - 1, options.toLine ?? lines.length - 1);
   const sites: CallSite[] = [];
+  const scanner = makeIdentifierScanner();
 
   for (let index = fromLine; index <= toLine; index++) {
     const line = lines[index];
@@ -153,8 +155,6 @@ function findCallSites(
     const masked = maskCode(line);
     const header = PROC_HEADER_RE.exec(masked);
     const scanFrom = header ? header[0].length : 0;
-    const enclosing = findEnclosingProcedure(procedures, index);
-    const scanner = makeIdentifierScanner();
     scanner.lastIndex = scanFrom;
 
     let match;
@@ -168,14 +168,9 @@ function findCallSites(
       const statementStart = STATEMENT_LEAD_RE.test(before);
 
       // `FuncName = value` inside its own FUNCTION sets the return value.
-      if (
-        enclosing &&
-        enclosing.kind === 'FUNCTION' &&
-        enclosing.normName === normName &&
-        statementStart &&
-        /^\s*=(?!=)/.test(after)
-      ) {
-        continue;
+      if (statementStart && /^\s*=(?!=)/.test(after)) {
+        const enclosing = findEnclosingProcedure(procedures, index);
+        if (enclosing?.kind === 'FUNCTION' && enclosing.normName === normName) continue;
       }
 
       sites.push({
@@ -190,6 +185,20 @@ function findCallSites(
   }
 
   return sites;
+}
+
+/**
+ * Every name a file mentions as findCallSites would, read once for each
+ * analysis. Most files do not mention a given procedure and can be skipped.
+ */
+function getCalledNames(analysis: { lines: string[] }): Set<string> {
+  let names = calledNamesCache.get(analysis);
+  if (!names) {
+    const sites = findCallSites(analysis.lines, { has: () => true }, { procedures: getProcedures(analysis) });
+    names = new Set(sites.map((site) => site.normName));
+    calledNamesCache.set(analysis, names);
+  }
+  return names;
 }
 
 /**
@@ -282,7 +291,7 @@ function findIncomingCalls(
 
   for (const { file, analysis } of fileAnalyses) {
     const lines = analysis.lines;
-    if (!lines.some((l) => l.toUpperCase().includes(targetNormName))) continue;
+    if (!getCalledNames(analysis).has(targetNormName)) continue;
 
     const procedures = getProcedures(analysis);
     const byCaller = new Map<number, { file: string; caller: Procedure | null; sites: CallSite[] }>();
@@ -335,6 +344,7 @@ export {
   getProcedures,
   findEnclosingProcedure,
   findCallSites,
+  getCalledNames,
   getCallArguments,
   indexProcedures,
   findIncomingCalls,

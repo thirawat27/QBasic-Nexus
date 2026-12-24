@@ -7,7 +7,7 @@
 import { KEYWORDS, FUNCTIONS } from '../../languageData';
 import { maskCode, normalizeName, makeIdentifierScanner } from './sourceText';
 import { suggestName } from './fuzzyNames';
-import { getProcedures, findIncomingCalls } from './procedureIndex';
+import { getProcedures, getCalledNames } from './procedureIndex';
 
 /** Words valid at the start of a statement besides catalog keywords. */
 const EXTRA_STATEMENT_WORDS = ['LET', 'CALL', 'ELSE', 'ELSEIF', 'CASE', 'LOOP', 'WEND', 'NEXT', 'END', 'REM'];
@@ -157,8 +157,7 @@ function findUnusedProcedures(fileAnalyses, file) {
   const entry = fileAnalyses.find((candidate) => candidate.file === file);
   if (!entry) return [];
   return getProcedures(entry.analysis).filter(
-    (proc) =>
-      findIncomingCalls(fileAnalyses, proc.normName).every((group) => group.sites.length === 0),
+    (proc) => !fileAnalyses.some(({ analysis }) => getCalledNames(analysis).has(proc.normName)),
   );
 }
 
@@ -202,6 +201,42 @@ function significantLines(lines) {
   return result;
 }
 
+/** The significant lines of a file: their numbers, and a hash of each. */
+interface LineHashes {
+  lines: Uint32Array;
+  hashes: Float64Array;
+}
+
+const lineHashesCache = new WeakMap<object, LineHashes>();
+
+/** A 53-bit hash (cyrb53): a few bytes for each line in place of its text. */
+function hashText(text: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+/** Read once for each analysis: only the file being edited gets a new one. */
+function getLineHashes(analysis: { lines: string[] }): LineHashes {
+  let result = lineHashesCache.get(analysis);
+  if (!result) {
+    const significant = significantLines(analysis.lines);
+    result = {
+      lines: Uint32Array.from(significant, (item) => item.line),
+      hashes: Float64Array.from(significant, (item) => hashText(item.key)),
+    };
+    lineHashesCache.set(analysis, result);
+  }
+  return result;
+}
+
 /**
  * Find blocks of at least `minLines` significant lines in `file` that also
  * appear elsewhere (in the same file or another one).
@@ -215,29 +250,30 @@ function findDuplicateBlocks(fileAnalyses, file, minLines = 6) {
   const target = fileAnalyses.find((entry) => entry.file === file);
   if (!target || minLines < 2) return [];
 
-  const windowKey = (sig, i) => {
-    let key = '';
-    for (let k = 0; k < minLines; k++) key += `${sig[i + k].key}\n`;
-    return key;
-  };
+  const windowKey = ({ hashes }, i) => hashes.subarray(i, i + minLines).join();
+  const targetSig = getLineHashes(target.analysis);
+  const targetHashes = new Set(targetSig.hashes);
 
-  /** @type {Map<string, Array<{file: string, index: number}>>} */
-  const index = new Map();
-  const sigByFile = new Map();
+  /** The windows of the target, and every place where each one appears. */
+  const index = new Map<string, Array<{ file: string; index: number }>>();
+  for (let i = 0; i + minLines <= targetSig.hashes.length; i++) index.set(windowKey(targetSig, i), []);
+
+  const sigByFile = new Map<string, LineHashes>();
   for (const entry of fileAnalyses) {
-    const sig = significantLines(entry.analysis.lines);
+    const sig = getLineHashes(entry.analysis);
     sigByFile.set(entry.file, sig);
-    for (let i = 0; i + minLines <= sig.length; i++) {
-      const key = windowKey(sig, i);
-      if (!index.has(key)) index.set(key, []);
-      index.get(key).push({ file: entry.file, index: i });
+    let shared = 0;
+    for (let i = 0; i < sig.hashes.length; i++) {
+      shared = targetHashes.has(sig.hashes[i]) ? shared + 1 : 0;
+      if (shared < minLines) continue;
+      const start = i + 1 - minLines;
+      index.get(windowKey(sig, start))?.push({ file: entry.file, index: start });
     }
   }
 
-  const targetSig = sigByFile.get(file);
   const blocks = [];
   let i = 0;
-  while (i + minLines <= targetSig.length) {
+  while (i + minLines <= targetSig.hashes.length) {
     const hits = index.get(windowKey(targetSig, i)) || [];
     const other = hits.find(
       (hit) => hit.file !== file || Math.abs(hit.index - i) >= minLines,
@@ -251,21 +287,21 @@ function findDuplicateBlocks(fileAnalyses, file, minLines = 6) {
     const otherSig = sigByFile.get(other.file);
     let length = minLines;
     while (
-      i + length < targetSig.length &&
-      other.index + length < otherSig.length &&
-      targetSig[i + length].key === otherSig[other.index + length].key &&
+      i + length < targetSig.hashes.length &&
+      other.index + length < otherSig.hashes.length &&
+      targetSig.hashes[i + length] === otherSig.hashes[other.index + length] &&
       (other.file !== file || other.index + length !== i)
     ) {
       length++;
     }
 
     blocks.push({
-      startLine: targetSig[i].line,
-      endLine: targetSig[i + length - 1].line,
+      startLine: targetSig.lines[i],
+      endLine: targetSig.lines[i + length - 1],
       other: {
         file: other.file,
-        startLine: otherSig[other.index].line,
-        endLine: otherSig[other.index + length - 1].line,
+        startLine: otherSig.lines[other.index],
+        endLine: otherSig.lines[other.index + length - 1],
       },
     });
     i += length;

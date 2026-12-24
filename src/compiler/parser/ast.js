@@ -712,10 +712,16 @@ module.exports = {
     );
   },
 
-  _parseWithAst() {
+  /** Finds the errors only: every one is known before any code is written. */
+  check() {
     this._collectDataValues();
     const ast = this._parseProgramAst();
     this._analyzeAstProgram(ast);
+    return ast;
+  },
+
+  _parseWithAst() {
+    const ast = this.check();
 
     this.output.length = 0;
     this.indent = 0;

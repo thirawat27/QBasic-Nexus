@@ -1,5 +1,6 @@
 import { KEYWORDS, FUNCTIONS } from '../../languageData';
 import { PATTERNS } from '../providers/patterns';
+import { STRING_OR_COMMENT_RE } from './sourceText';
 
 const BUILTIN_NAMES = new Set(
   [...Object.keys(KEYWORDS), ...Object.keys(FUNCTIONS)].map((name) =>
@@ -53,6 +54,7 @@ function getCommentStart(line = '') {
 }
 
 function maskNonCode(line = '') {
+  if (!STRING_OR_COMMENT_RE.test(line)) return line;
   const chars = line.split('');
   let inString = false;
 
@@ -168,14 +170,6 @@ function registerDefinition(map, name, definition) {
   map.set(name.toUpperCase(), definition);
 }
 
-function findScope(scopes, line) {
-  return (
-    scopes.find(
-      (scope) => line >= scope.startLine && line <= scope.endLine,
-    ) || null
-  );
-}
-
 function buildSemanticTokenSpans(text = '') {
   const lines = String(text ?? '').split(/\r?\n/);
   const globalVars = new Map();
@@ -183,14 +177,15 @@ function buildSemanticTokenSpans(text = '') {
   const globalTypes = new Map();
   const globalLabels = new Map();
   const scopes = [];
-  const typeMembers = [];
+  /** "line:start:end" of the fields of a TYPE. */
+  const typeMembers = new Set<string>();
+  const maskedLines = lines.map(maskNonCode);
 
   let currentScope = null;
   let currentTypeBlock = null;
 
   for (let lineNumber = 0; lineNumber < lines.length; lineNumber++) {
-    const line = lines[lineNumber];
-    const codeOnly = maskNonCode(line);
+    const codeOnly = maskedLines[lineNumber];
     const trimmed = codeOnly.trim();
 
     if (!trimmed) {
@@ -273,12 +268,7 @@ function buildSemanticTokenSpans(text = '') {
       if (fieldMatch) {
         const name = fieldMatch[1];
         const start = codeOnly.toUpperCase().indexOf(name.toUpperCase());
-        typeMembers.push({
-          name: name.toUpperCase(),
-          line: lineNumber,
-          start,
-          end: start + name.length,
-        });
+        typeMembers.add(`${lineNumber}:${start}:${start + name.length}`);
       }
       continue;
     }
@@ -336,11 +326,13 @@ function buildSemanticTokenSpans(text = '') {
   }
 
   const spans = [];
+  let scopeIndex = 0;
 
   for (let lineNumber = 0; lineNumber < lines.length; lineNumber++) {
-    const line = lines[lineNumber];
-    const codeOnly = maskNonCode(line);
-    const activeScope = findScope(scopes, lineNumber);
+    const codeOnly = maskedLines[lineNumber];
+    // Scopes stand in the order of their lines.
+    while (scopes[scopeIndex]?.endLine < lineNumber) scopeIndex++;
+    const activeScope = scopes[scopeIndex]?.startLine <= lineNumber ? scopes[scopeIndex] : null;
     let match;
 
     WORD_RE.lastIndex = 0;
@@ -358,13 +350,7 @@ function buildSemanticTokenSpans(text = '') {
         length: name.length,
       };
 
-      const typeMember = typeMembers.find(
-        (entry) =>
-          entry.line === lineNumber &&
-          entry.start === range.start &&
-          entry.end === range.start + range.length,
-      );
-      if (typeMember) {
+      if (typeMembers.has(`${lineNumber}:${range.start}:${range.start + range.length}`)) {
         spans.push({
           ...range,
           type: 'property',
