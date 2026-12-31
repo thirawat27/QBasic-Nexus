@@ -2,6 +2,25 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [2.0.13] - 2026-12-31
+
+### 🐛 Bug Fixes
+
+- **`F5` continues the program while you debug.** It compiled the file again instead.
+- **The `$qb64` problem matcher works.** Errors of your own shell tasks never reached the Problems panel.
+- **A build no longer removes the problems found while you type**, and switching between files no longer removes the errors of the build.
+- **Turning linting off removes its problems at once**, and turning it on checks the visible files. Closing a file removes its problems too.
+- **Files that are visible but not active are checked**, for example in a split editor or while the Output panel has the focus.
+- **Compile & Run works for a file that was never saved.** It builds the file under the name you choose.
+- **The lists of compiler arguments say what QB64 does.** `-e` makes declarations mandatory; it was offered as "Warnings as Errors". `-g`, which is not a documented switch of QB64, is no longer offered.
+- **Tutorial lessons tell you to use the Retro CRT**, which is what checks them, and running one no longer asks for a file name.
+
+### 📖 Documentation
+
+- The README is a short front page now. The details are in [`docs`](https://github.com/thirawat27/QBasic-Nexus/tree/main/docs), one page per topic, as steps you can follow.
+- Outdated and contradicting statements are gone, such as the limit to `SCREEN 13`, tutorial progress that is saved, and commands that do not exist.
+- CONTRIBUTING and SECURITY describe the current project.
+
 ## [2.0.12] - 2026-12-31
 
 ### 🐛 Bug Fixes
