@@ -37,6 +37,19 @@
   </tr>
   <tr>
     <td width="50%" align="center"><img src="./assets/showcase/tutorial.png" width="100%" alt="The list of tutorial levels"><br><b>Interactive tutorial</b><br>Levels from Hello World up</td>
+    <td width="50%" align="center"><img src="./assets/showcase/graphics.png" width="100%" alt="Twelve coloured rings drawn in the retro CRT"><br><b>Graphics</b><br><code>SCREEN</code>, <code>CIRCLE</code> and 32-bit colours in the Retro CRT</td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="./assets/showcase/completion.png" width="100%" alt="The suggestion list with the help for MID$"><br><b>Suggestions</b><br>Keywords and functions with a short help text</td>
+    <td width="50%" align="center"><img src="./assets/showcase/problems.png" width="100%" alt="A missing label, a missing END IF and unreachable code in the Problems panel"><br><b>Problems</b><br>Mistakes show up while you type</td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="./assets/showcase/debugger.png" width="100%" alt="A QB64 program paused on a breakpoint in a function"><br><b>Debugger</b><br>Breakpoints, stepping and the call stack</td>
+    <td width="50%" align="center"><img src="./assets/showcase/outline.png" width="100%" alt="The outline and the TODO list next to a program"><br><b>Outline and TODOs</b><br>Procedures, types and notes at a glance</td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="./assets/showcase/call-hierarchy.png" width="100%" alt="The callers of a function shown inside the editor"><br><b>Call hierarchy</b><br>Who calls a procedure, and from where</td>
+    <td width="50%" align="center"><img src="./assets/showcase/ascii-chart.png" width="100%" alt="The chart of all 256 characters of code page 437"><br><b>ASCII chart</b><br>Pick a character and copy its <code>CHR$()</code></td>
   </tr>
 </table>
 
