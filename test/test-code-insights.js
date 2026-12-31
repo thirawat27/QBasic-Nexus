@@ -247,6 +247,7 @@ test('unsafe GOTO loops are left alone', () => {
 });
 
 test('GOTO inside strings and comments is ignored', () => {
+  assert.equal(findGotoLoops(['top:', "IF a THEN ' note", 'PRINT 1', 'END IF', 'GOTO top']).length, 1);
   const loops = findGotoLoops(['top:', 'PRINT "GOTO top"', "x = 1 ' GOTO top", 'GOTO top']);
   assert.equal(loops.length, 1);
   assert.equal(loops[0].jumpLine, 3);

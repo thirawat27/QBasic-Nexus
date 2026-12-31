@@ -271,6 +271,49 @@ test('folding helper keeps trailing comment blocks at EOF', () => {
   assertEqual(ranges[1].end, 4, 'Trailing comment fold should extend to EOF');
 });
 
+test('a comment after THEN does not hide the start of a block', () => {
+  // Issue #21: the END IF was counted but its IF was not.
+  const plain = [
+    'SUB TestSub ()',
+    '    IF a > 0 THEN',
+    '        IF b = 1 THEN',
+    '            x = 1',
+    '        END IF',
+    '    END IF',
+    '',
+    '    IF c = 1 THEN',
+    '        y = 1',
+    '    END IF',
+    'END SUB',
+  ];
+  const plainFolds = JSON.stringify(collectQBasicFoldingRanges(plain));
+
+  for (const comment of ['  ', " ' Trailing comment", "' no space", " ' \"quoted\" THEN"]) {
+    const lines = plain.map((line, index) => (index === 1 ? line + comment : line));
+    assertEqual(JSON.stringify(collectQBasicFoldingRanges(lines)), plainFolds, `Folds changed by${comment}`);
+    assertEqual(
+      formatQBasicLines(lines.map((line) => line.trimStart())).join('\n'),
+      lines.join('\n'),
+      `Indentation changed by${comment}`,
+    );
+    assertEqual(getOnTypeIndentText(lines[1]), '        ', `Enter did not indent after${comment}`);
+  }
+});
+
+test('a one-line IF with a comment does not start a block', () => {
+  // QB64 reads THEN REM as a one-line IF; an END IF after it is an error.
+  for (const line of ["    IF a THEN PRINT 1 ' or else, THEN", '    IF a THEN REM note', '    IF a THEN REM THEN']) {
+    const lines = ['SUB Demo', line, '    PRINT 2', 'END SUB'];
+    assertEqual(
+      JSON.stringify(collectQBasicFoldingRanges(lines)),
+      JSON.stringify([{ start: 0, end: 3 }]),
+      `A one-line IF may not fold: ${line}`,
+    );
+    assertEqual(formatQBasicLines(lines).join('\n'), lines.join('\n'), `A one-line IF may not indent: ${line}`);
+    assertEqual(getOnTypeIndentText(line), null, `Enter may not indent after ${line}`);
+  }
+});
+
 test('on-type indent helper handles block middles and enders', () => {
   assertEqual(
     getOnTypeIndentText('    ELSE'),

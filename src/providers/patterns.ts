@@ -22,7 +22,7 @@ const PATTERNS = Object.freeze({
   COMMENT: /^\s*(?:'|REM\b)/i,
   DECLARE: /^\s*DECLARE\s+/i,
   BLOCK_START:
-    /^\s*(?:SUB|FUNCTION|TYPE|IF\b.+\bTHEN\s*$|DO|FOR|SELECT|WHILE)\b/i,
+    /^\s*(?:IF\b.+\bTHEN\s*$|(?:SUB|FUNCTION|TYPE|DO|FOR|SELECT|WHILE)\b)/i,
   BLOCK_END: /^\s*(?:END\s+(?:SUB|FUNCTION|TYPE|IF|SELECT)|LOOP|NEXT|WEND)\b/i,
   BLOCK_MID: /^\s*(?:ELSE|ELSEIF|CASE)\b/i,
   IDENTIFIER: /[a-zA-Z_][a-zA-Z0-9_$%!#&]*/,

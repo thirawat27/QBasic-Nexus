@@ -1,5 +1,6 @@
 import { KEYWORDS, FUNCTIONS } from '../../languageData';
 import { PATTERNS } from '../providers/patterns';
+import { maskCode } from './sourceText';
 
 const UPPER_KEYWORDS = new Set(
   [
@@ -44,6 +45,18 @@ const BLOCK_MID_RE = /^(?:ELSE|ELSEIF|CASE)\b/i;
 const BLOCK_ENDERS_RE =
   /^(?:END\s+(?:IF|SUB|FUNCTION|TYPE|SELECT)|NEXT|LOOP|WEND)\b/i;
 
+/**
+ * The line without its comment, to find where blocks start and end.
+ * `IF x THEN ' note` opens a block, but REM is a statement: QB64 reads
+ * `IF x THEN REM note` as a complete one-line IF.
+ */
+function getBlockCode(line: string): string {
+  const code = maskCode(line).trimEnd();
+  return /\bTHEN$/i.test(code) && /^\s*REM\b/i.test(line.slice(code.length))
+    ? `${code} REM`
+    : code;
+}
+
 function capitalizeQBasicLine(text = '') {
   return text.replace(FORMAT_TOKEN_RE, (match, literal, word) => {
     if (literal) return literal;
@@ -73,7 +86,9 @@ function formatQBasicLines(
       continue;
     }
 
-    if (PATTERNS.BLOCK_END.test(trimmed) || PATTERNS.BLOCK_MID.test(trimmed)) {
+    const code = getBlockCode(trimmed);
+
+    if (PATTERNS.BLOCK_END.test(code) || PATTERNS.BLOCK_MID.test(code)) {
       level = Math.max(0, level - 1);
     }
 
@@ -82,11 +97,11 @@ function formatQBasicLines(
       expectedIndent + capitalizeQBasicLine(text).trimStart();
     formattedLines.push(formattedLine);
 
-    if (PATTERNS.BLOCK_START.test(trimmed)) {
-      if (!/^\s*IF\b/i.test(trimmed) || /\bTHEN\s*$/i.test(trimmed)) {
+    if (PATTERNS.BLOCK_START.test(code)) {
+      if (!/^\s*IF\b/i.test(code) || /\bTHEN\s*$/i.test(code)) {
         level++;
       }
-    } else if (PATTERNS.BLOCK_MID.test(trimmed)) {
+    } else if (PATTERNS.BLOCK_MID.test(code)) {
       level++;
     }
   }
@@ -107,9 +122,10 @@ function collectQBasicFoldingRanges(lines = []) {
       continue;
     }
 
-    if (PATTERNS.BLOCK_START.test(line)) {
+    const code = getBlockCode(line);
+    if (PATTERNS.BLOCK_START.test(code)) {
       stack.push(index);
-    } else if (PATTERNS.BLOCK_END.test(line) && stack.length > 0) {
+    } else if (PATTERNS.BLOCK_END.test(code) && stack.length > 0) {
       const start = stack.pop();
       if (index > start) {
         ranges.push({ start, end: index, kind: undefined });
@@ -143,7 +159,7 @@ function getOnTypeIndentText(prevLine = '', tabUnit = '    ') {
     prevLine = String(prevLine ?? '');
   }
 
-  const prevTrimmed = prevLine.trim().toUpperCase();
+  const prevTrimmed = getBlockCode(prevLine).trim().toUpperCase();
   const indent = prevLine.match(/^\s*/)?.[0] || '';
 
   if (!prevTrimmed) {
