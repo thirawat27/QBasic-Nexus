@@ -2,6 +2,17 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [2.0.9] - 2026-12-31
+
+### 🐛 Bug Fixes
+
+- **A comment or spaces after `THEN` no longer break folding and indentation** ([#21](https://github.com/thirawat27/QBasic-Nexus/issues/21)). The `IF` was not seen as the start of a block but its `END IF` was, so the `SUB` ended too early and the lines below lost their indentation. Pressing Enter after such a line indents the next one too.
+- **A one-line `IF` whose comment ends in `THEN`** is no longer taken for a block.
+
+### 🔧 Maintenance
+
+- **Development packages are updated**, which fixes two security warnings in `minimatch`. It is not part of the extension.
+
 ## [2.0.8] - 2026-12-24
 
 ### ⚡ Performance
