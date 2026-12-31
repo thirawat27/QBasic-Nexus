@@ -2,6 +2,14 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [2.0.11] - 2026-12-31
+
+### 🐛 Bug Fixes
+
+- **A `SUB` with a `DECLARE LIBRARY` block in it is read to its own `END SUB`.** The reference count and complexity above it, the call hierarchy and the unused procedure check took the library for the end of the `SUB`.
+- **Formatting keeps the name after `ALIAS` as you wrote it**, because the case matters in a library. `ALIAS Beep` became `ALIAS BEEP`.
+- **Variables get their semantic colors after a `DECLARE SUB`, `DECLARE FUNCTION` or `DECLARE LIBRARY`.** Many had none.
+
 ## [2.0.10] - 2026-12-31
 
 ### 🐛 Bug Fixes
