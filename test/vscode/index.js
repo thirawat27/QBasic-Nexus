@@ -243,6 +243,41 @@ async function run() {
     return found;
   });
 
+  await test('one-line loops and continued lines keep folding and indentation', async () => {
+    const content = [
+      'SUB TestSub ()',
+      '    FOR i = 1 TO 3: PRINT i: NEXT',
+      '    IF a = 1 AND _',
+      '    b = 1 THEN',
+      '        x = 1',
+      '    END IF',
+      '    y = 1',
+      'END SUB',
+    ].join('\n');
+    const doc = await vscode.workspace.openTextDocument({ language: 'qbasic', content });
+    await vscode.window.showTextDocument(doc);
+    const folds = await vscode.commands.executeCommand('vscode.executeFoldingRangeProvider', doc.uri);
+    const found = folds.map((f) => `${f.start}-${f.end}`).sort().join(' ');
+    assert(found === '0-7 2-5', `folds: ${found}`);
+    const options = { tabSize: 4, insertSpaces: true };
+    const edits = await vscode.commands.executeCommand('vscode.executeFormatDocumentProvider', doc.uri, options);
+    assert(!edits || edits.length === 0, `format changed ${edits && edits.length} lines`);
+    const library = await vscode.workspace.openTextDocument({
+      language: 'qbasic',
+      content: 'SUB A\n    DECLARE LIBRARY\n        SUB Beep2\n\n    END DECLARE\nEND SUB',
+    });
+    const libraryFolds = await vscode.commands.executeCommand('vscode.executeFoldingRangeProvider', library.uri);
+    assert(libraryFolds.map((f) => `${f.start}-${f.end}`).sort().join(' ') === '0-5 1-4', JSON.stringify(libraryFolds));
+    const declared = await vscode.commands.executeCommand(
+      'vscode.executeFormatOnTypeProvider', library.uri, new vscode.Position(3, 0), '\n', options);
+    assert(!declared || declared.length === 0, `Enter gave ${JSON.stringify(declared)}`);
+    const typed = await vscode.commands.executeCommand(
+      'vscode.executeFormatOnTypeProvider', doc.uri, new vscode.Position(4, 0), '\n', options);
+    assert(typed && typed[0]?.newText === ' '.repeat(8), `Enter gave ${JSON.stringify(typed)}`);
+    await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+    return found;
+  });
+
   await test('typo warning and its quick fix', async () => {
     const doc = await open('typo.bas');
     const diags = await waitFor(() => {

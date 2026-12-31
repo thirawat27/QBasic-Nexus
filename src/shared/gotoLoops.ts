@@ -12,22 +12,27 @@
  * code jumps to. Pure functions, no VS Code dependency.
  */
 
-import { PATTERNS } from '../providers/patterns';
+import { createBlockReader, readContinuedLine } from './blockScanner';
 import { maskCode } from './sourceText';
 import { escapeRegex } from '../providers/patterns';
 
 const LABEL_DEF_RE = /^(\s*)(?:([A-Za-z_][A-Za-z0-9_]*):(?!=)|(\d+)(?=\s|$))\s*/;
 const PROC_BOUNDARY_RE = /^\s*(?:(?:STATIC\s+)?(?:SUB|FUNCTION)\b|END\s+(?:SUB|FUNCTION)\b)/i;
 
-function blockDelta(trimmed) {
-  let delta = 0;
-  if (PATTERNS.BLOCK_END.test(trimmed) || PATTERNS.BLOCK_MID.test(trimmed)) delta--;
-  if (PATTERNS.BLOCK_START.test(trimmed)) {
-    if (!/^\s*IF\b/i.test(trimmed) || /\bTHEN\s*$/i.test(trimmed)) delta++;
-  } else if (PATTERNS.BLOCK_MID.test(trimmed)) {
-    delta++;
+/** Whether the lines open and close whole blocks, and stay in one branch of the block around them. */
+function staysInBlock(lines: string[]): boolean {
+  const readBlocks = createBlockReader();
+  let depth = 0;
+  for (let index = 0; index < lines.length; index++) {
+    const { code, end } = readContinuedLine(lines, index);
+    index = end;
+    for (const step of readBlocks(code)) {
+      if (step === 'open') depth++;
+      else if (step === 'close') depth--;
+      if (depth < 0 || (step === 'mid' && depth === 0)) return false;
+    }
   }
-  return delta;
+  return depth === 0;
 }
 
 function countReferences(maskedLines, label, definitionLine) {
@@ -80,7 +85,6 @@ function findGotoLoops(lines) {
 
     // Lines in between must stay inside one block level and must not define
     // labels that other code jumps to.
-    let depth = 0;
     let safe = true;
     const labelRest = masked[labelLine].replace(LABEL_DEF_RE, '');
     for (let i = labelLine; i < jumpLine && safe; i++) {
@@ -91,15 +95,13 @@ function findGotoLoops(lines) {
         const innerName = inner && (inner[2] || inner[3]);
         if (innerName && countReferences(masked, innerName, i) > 0) safe = false;
       }
-      const trimmed = text.trim();
-      if (!trimmed) continue;
-      depth += blockDelta(trimmed);
-      if (depth < 0) safe = false;
     }
-    if (!safe || depth !== 0) continue;
+    if (!safe) continue;
+
+    const restOriginal = lines[labelLine].replace(LABEL_DEF_RE, '');
+    if (!staysInBlock([restOriginal, ...lines.slice(labelLine + 1, jumpLine)])) continue;
 
     const labelIndent = LABEL_DEF_RE.exec(lines[labelLine])[1];
-    const restOriginal = lines[labelLine].replace(LABEL_DEF_RE, '');
     const jumpIndent = jump[1];
     const conditionText = conditional
       ? lines[jumpLine].slice(

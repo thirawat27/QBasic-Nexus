@@ -1,6 +1,6 @@
 import { KEYWORDS, FUNCTIONS } from '../../languageData';
 import { PATTERNS } from '../providers/patterns';
-import { maskCode } from './sourceText';
+import { LINE_NUMBER_RE, createBlockReader, readContinuedLine } from './blockScanner';
 
 const UPPER_KEYWORDS = new Set(
   [
@@ -31,31 +31,6 @@ const UPPER_KEYWORDS = new Set(
 );
 
 const FORMAT_TOKEN_RE = /("(?:[^"]|"")*"|'.*|\bREM\b.*)|([a-zA-Z_][a-zA-Z0-9_$%!#&]*)/gi;
-const BLOCK_STARTERS = Object.freeze([
-  /^IF\b.+\bTHEN\s*$/i,
-  /^FOR\b/i,
-  /^DO\b/i,
-  /^WHILE\b/i,
-  /^SELECT\s+CASE\b/i,
-  /^SUB\b/i,
-  /^FUNCTION\b/i,
-  /^TYPE\b/i,
-]);
-const BLOCK_MID_RE = /^(?:ELSE|ELSEIF|CASE)\b/i;
-const BLOCK_ENDERS_RE =
-  /^(?:END\s+(?:IF|SUB|FUNCTION|TYPE|SELECT)|NEXT|LOOP|WEND)\b/i;
-
-/**
- * The line without its comment, to find where blocks start and end.
- * `IF x THEN ' note` opens a block, but REM is a statement: QB64 reads
- * `IF x THEN REM note` as a complete one-line IF.
- */
-function getBlockCode(line: string): string {
-  const code = maskCode(line).trimEnd();
-  return /\bTHEN$/i.test(code) && /^\s*REM\b/i.test(line.slice(code.length))
-    ? `${code} REM`
-    : code;
-}
 
 function capitalizeQBasicLine(text = '') {
   return text.replace(FORMAT_TOKEN_RE, (match, literal, word) => {
@@ -74,35 +49,46 @@ function formatQBasicLines(
   const insertSpaces = options.insertSpaces !== false;
   const tabSize = Number.isInteger(options.tabSize) ? options.tabSize : 4;
   const indentUnit = insertSpaces ? ' '.repeat(tabSize) : '\t';
+  const texts = lines.map((line) => (typeof line === 'string' ? line : ''));
+  const readBlocks = createBlockReader();
   const formattedLines = [];
   let level = 0;
 
-  for (const originalLine of lines) {
-    const text = typeof originalLine === 'string' ? originalLine : '';
-    const trimmed = text.trim();
-
-    if (!trimmed) {
-      formattedLines.push(text);
+  for (let index = 0; index < texts.length; index++) {
+    if (!texts[index].trim()) {
+      formattedLines.push(texts[index]);
       continue;
     }
 
-    const code = getBlockCode(trimmed);
+    const { code, end } = readContinuedLine(texts, index);
+    // Indenting a numbered line would move its number.
+    const steps = LINE_NUMBER_RE.test(code) ? [] : readBlocks(code);
 
-    if (PATTERNS.BLOCK_END.test(code) || PATTERNS.BLOCK_MID.test(code)) {
+    // Only what the line starts with moves the line itself.
+    let next = 0;
+    while (steps[next] === 'close') {
       level = Math.max(0, level - 1);
+      next++;
+    }
+    const lineLevel = steps[next] === 'mid' ? Math.max(0, level - 1) : level;
+    formattedLines.push(indentUnit.repeat(lineLevel) + capitalizeQBasicLine(texts[index]).trimStart());
+
+    // The lines it continues on are part of what it opened, as in `SUB x (a, _`.
+    if (end > index) {
+      const opened = steps[0] === 'open' && !/^\s*IF\b/i.test(code) ? 1 : 0;
+      const indent = indentUnit.repeat(lineLevel + opened);
+      while (index < end) {
+        index++;
+        const text = texts[index];
+        formattedLines.push(text.trim() ? indent + capitalizeQBasicLine(text).trimStart() : text);
+      }
     }
 
-    const expectedIndent = indentUnit.repeat(level);
-    const formattedLine =
-      expectedIndent + capitalizeQBasicLine(text).trimStart();
-    formattedLines.push(formattedLine);
-
-    if (PATTERNS.BLOCK_START.test(code)) {
-      if (!/^\s*IF\b/i.test(code) || /\bTHEN\s*$/i.test(code)) {
-        level++;
-      }
-    } else if (PATTERNS.BLOCK_MID.test(code)) {
-      level++;
+    for (; next < steps.length; next++) {
+      if (steps[next] === 'open') level++;
+      else if (steps[next] === 'close') level = Math.max(0, level - 1);
+      // A stray ELSE or CASE still indents what follows it.
+      else if (steps[next] === 'mid') level = Math.max(1, level);
     }
   }
 
@@ -112,23 +98,31 @@ function formatQBasicLines(
 function collectQBasicFoldingRanges(lines = []) {
   const ranges = [];
   const stack = [];
+  const texts = lines.map((line) => (typeof line === 'string' ? line : ''));
+  const readBlocks = createBlockReader();
   let commentStart = -1;
+  let statementEnd = -1;
 
-  for (let index = 0; index < lines.length; index++) {
-    const line = typeof lines[index] === 'string' ? lines[index] : '';
+  for (let index = 0; index < texts.length; index++) {
+    const line = texts[index];
     
     // Fast path skip blank lines somewhat
     if (!line.trim()) {
       continue;
     }
 
-    const code = getBlockCode(line);
-    if (PATTERNS.BLOCK_START.test(code)) {
-      stack.push(index);
-    } else if (PATTERNS.BLOCK_END.test(code) && stack.length > 0) {
-      const start = stack.pop();
-      if (index > start) {
-        ranges.push({ start, end: index, kind: undefined });
+    if (index > statementEnd) {
+      const { code, end } = readContinuedLine(texts, index);
+      statementEnd = end;
+      for (const step of readBlocks(code)) {
+        if (step === 'open') {
+          stack.push(index);
+        } else if (step === 'close' && stack.length > 0) {
+          const start = stack.pop();
+          if (end > start) {
+            ranges.push({ start, end, kind: undefined });
+          }
+        }
       }
     }
 
@@ -154,33 +148,29 @@ function collectQBasicFoldingRanges(lines = []) {
   return ranges;
 }
 
-function getOnTypeIndentText(prevLine = '', tabUnit = '    ') {
-  if (typeof prevLine !== 'string') {
-    prevLine = String(prevLine ?? '');
+/**
+ * The indentation of the line after `prevLine`, or null to leave it alone.
+ * `prevLine` can be several lines when a statement continues with `_`.
+ * `inLibrary` tells that it is between DECLARE LIBRARY and END DECLARE.
+ */
+function getOnTypeIndentText(prevLine = '', tabUnit = '    ', inLibrary = false) {
+  const lines = String(prevLine ?? '').split('\n');
+  const { code } = readContinuedLine(lines, 0);
+  if (LINE_NUMBER_RE.test(code)) return null;
+
+  const indent = lines[0].match(/^\s*/)?.[0] || '';
+  const steps = createBlockReader(inLibrary)(code);
+  let depth = 0;
+  let next = 0;
+  while (steps[next] === 'close') next++;
+  if (steps[next] === 'mid') depth++;
+  for (; next < steps.length; next++) {
+    if (steps[next] === 'open') depth++;
+    else if (steps[next] === 'close') depth--;
   }
 
-  const prevTrimmed = getBlockCode(prevLine).trim().toUpperCase();
-  const indent = prevLine.match(/^\s*/)?.[0] || '';
-
-  if (!prevTrimmed) {
-    return null;
-  }
-
-  for (const pattern of BLOCK_STARTERS) {
-    if (pattern.test(prevTrimmed)) {
-      return indent + tabUnit;
-    }
-  }
-
-  if (BLOCK_MID_RE.test(prevTrimmed)) {
-    return indent + tabUnit;
-  }
-
-  if (BLOCK_ENDERS_RE.test(prevTrimmed)) {
-    return indent;
-  }
-
-  return null;
+  if (depth > 0) return indent + tabUnit.repeat(depth);
+  return steps[0] === 'close' && depth === 0 ? indent : null;
 }
 
 export {

@@ -246,6 +246,18 @@ test('unsafe GOTO loops are left alone', () => {
   assert.deepEqual(loops.map((loop) => loop.label), ['inner']);
 });
 
+test('GOTO loops that cross a block are left alone, whatever the layout', () => {
+  const unsafe = {
+    'a one-line loop hides the END IF': ['IF a THEN', 'top:', 'FOR i = 1 TO 3: PRINT i: NEXT', 'END IF', 'GOTO top'],
+    'the END IF follows another statement': ['IF a THEN', 'top:', 'PRINT 1: END IF', 'GOTO top'],
+    'the library ends after the label': ['DECLARE LIBRARY', 'top:', 'END DECLARE', 'GOTO top'],
+    'the jump is in another branch': ['IF a THEN', 'top:', 'PRINT 1', 'ELSE', 'GOTO top', 'END IF'],
+  };
+  for (const [name, lines] of Object.entries(unsafe)) assert.deepEqual(findGotoLoops(lines), [], name);
+  assert.equal(findGotoLoops(['top:', 'FOR i = 1 TO 3: PRINT i: NEXT', 'GOTO top']).length, 1);
+  assert.equal(findGotoLoops(['top:', 'IF a AND _', 'b THEN', 'PRINT 1', 'END IF', 'GOTO top']).length, 1);
+});
+
 test('GOTO inside strings and comments is ignored', () => {
   assert.equal(findGotoLoops(['top:', "IF a THEN ' note", 'PRINT 1', 'END IF', 'GOTO top']).length, 1);
   const loops = findGotoLoops(['top:', 'PRINT "GOTO top"', "x = 1 ' GOTO top", 'GOTO top']);

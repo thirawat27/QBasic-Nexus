@@ -4,6 +4,7 @@
  */
 
 import vscode = require('vscode');
+import { PROCEDURE_RE, isContinued, isInLibrary } from '../shared/blockScanner';
 import { getOnTypeIndentText } from '../shared/editorLayout';
 
 class QBasicOnTypeFormattingEditProvider {
@@ -19,8 +20,17 @@ class QBasicOnTypeFormattingEditProvider {
       return [];
     }
 
-    const prevLine = document.lineAt(position.line - 1).text;
-    const indentText = getOnTypeIndentText(prevLine);
+    let statement = document.lineAt(position.line - 1).text;
+    let first = position.line - 1;
+    for (; first > 0; first--) {
+      const text = document.lineAt(first - 1).text;
+      if (!isContinued(text)) break;
+      statement = `${text}\n${statement}`;
+    }
+    const inLibrary =
+      PROCEDURE_RE.test(statement.trimStart()) &&
+      isInLibrary((line) => document.lineAt(line).text, first);
+    const indentText = getOnTypeIndentText(statement, undefined, inLibrary);
     return indentText ? [vscode.TextEdit.insert(position, indentText)] : [];
   }
 }

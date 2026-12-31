@@ -314,6 +314,60 @@ test('a one-line IF with a comment does not start a block', () => {
   }
 });
 
+// Laid out as the formatter writes them, with the folds as start-end lines.
+// QB64 2.1 reads all of them this way.
+const BLOCK_LAYOUTS = [
+  ['a loop on one line', '0-3', ['SUB A', '    FOR i = 1 TO 3: PRINT i: NEXT', '    PRINT 1', 'END SUB']],
+  ['an empty DO loop on one line', '0-3', ['SUB A', '    DO: LOOP UNTIL INKEY$ <> ""', '    PRINT 1', 'END SUB']],
+  ['a loop closed at the end of a line', '1-2 0-4', ['SUB A', '    FOR i = 1 TO 3', '        PRINT i: NEXT', '    PRINT 1', 'END SUB']],
+  ['one NEXT for two loops', '2-4 1-4 0-6', [
+    'SUB A', '    FOR i = 1 TO 2', '        FOR j = 1 TO 2', '            PRINT j', '    NEXT j, i', '    PRINT 1', 'END SUB']],
+  ['a loop inside a one-line IF', '0-3', ['SUB A', '    IF a THEN FOR i = 1 TO 3: PRINT i: NEXT', '    PRINT 1', 'END SUB']],
+  ['THEN with a colon is a one-line IF', '0-3', ['SUB A', '    IF a THEN: PRINT 1', '    PRINT 2', 'END SUB']],
+  ['a colon in a string', '0-3', ['SUB A', '    PRINT "a: NEXT"', '    PRINT 1', 'END SUB']],
+  ['a block IF after another statement', '1-3 0-5', [
+    'SUB A', '    PRINT 1: IF a THEN', '        PRINT 2', '    END IF', '    PRINT 3', 'END SUB']],
+  ['a condition on two lines', '1-4 0-6', [
+    'SUB A', '    IF a AND _', '    b THEN', '        PRINT 1', '    END IF', '    PRINT 2', 'END SUB']],
+  ['a blank line after an underscore', '0-3', ['SUB A', '    x = 1 + _', '', 'END SUB']],
+  ['a one-line IF on two lines', '0-4', ['SUB A', '    IF a THEN _', '    PRINT 1', '    PRINT 2', 'END SUB']],
+  ['a library with its declarations', '1-4 0-6', [
+    'SUB A', '    DECLARE DYNAMIC LIBRARY "user32"', '        SUB ShowBox ALIAS MessageBoxA (BYVAL a&, _', '        BYVAL b&)', '    END DECLARE', '    PRINT 1', 'END SUB']],
+  ['DECLARE SUB is one line', '1-2', ['DECLARE SUB A ()', 'SUB A', 'END SUB']],
+  ['an underscore in a comment', '1-3 0-4', ['SUB A', '    IF a THEN', "        ' note _", '    END IF', 'END SUB']],
+  ['SELECT CASE with statements after CASE', '1-4 0-5', [
+    'SUB A', '    SELECT CASE a', '    CASE 1: PRINT 1', '    CASE ELSE: PRINT 2', '    END SELECT', 'END SUB']],
+];
+
+for (const [name, folds, lines] of BLOCK_LAYOUTS) {
+  test(`folding and indentation: ${name}`, () => {
+    assertEqual(
+      collectQBasicFoldingRanges(lines).map((range) => `${range.start}-${range.end}`).join(' '),
+      folds,
+      'Wrong folds',
+    );
+    assertEqual(formatQBasicLines(lines.map((line) => line.trim())).join('\n'), lines.join('\n'), 'Wrong indentation');
+  });
+}
+
+test('numbered lines fold, and the numbers stay in their column', () => {
+  const lines = ['10 FOR i = 1 TO 3', '20 PRINT i', '30 NEXT', '40 FOR j = 1 TO 3', '50 PRINT j: NEXT'];
+  assertEqual(
+    collectQBasicFoldingRanges(lines).map((range) => `${range.start}-${range.end}`).join(' '),
+    '0-2 3-4',
+    'Wrong folds',
+  );
+  assertEqual(formatQBasicLines(lines).join('\n'), lines.join('\n'), 'Line numbers may not move');
+});
+
+test('on-type indent helper reads the whole statement', () => {
+  assertEqual(getOnTypeIndentText('  FOR i = 1 TO 3: PRINT i: NEXT'), null, 'A closed loop may not indent');
+  assertEqual(getOnTypeIndentText('  IF a AND _\n  b THEN'), '      ', 'A condition on two lines should indent');
+  assertEqual(getOnTypeIndentText('  DECLARE LIBRARY'), '      ', 'A library should indent');
+  assertEqual(getOnTypeIndentText('  SUB Beep2', '    ', true), null, 'A declaration may not indent');
+  assertEqual(getOnTypeIndentText('  IF a THEN _'), null, 'An unfinished line may not indent');
+});
+
 test('on-type indent helper handles block middles and enders', () => {
   assertEqual(
     getOnTypeIndentText('    ELSE'),
