@@ -264,7 +264,7 @@ async function runQB64Compiler(document, shouldRun) {
   // Start compilation
   state.isCompiling = true;
   updateStatusBar();
-  state.diagnosticCollection.clear();
+  state.buildDiagnosticCollection.clear();
 
   channel.clear();
   channel.show();
@@ -579,7 +579,7 @@ function parseQB64Output(output, fileName) {
 }
 
 /**
- * Parse QB64 compiler output for errors and populate the diagnosticCollection
+ * Parse QB64 compiler output for errors and populate the buildDiagnosticCollection
  * @param {string} output
  * @param {vscode.Uri} uri
  */
@@ -621,7 +621,7 @@ function parseCompilerErrors(output, uri) {
     },
   );
 
-  state.diagnosticCollection.set(uri, diagnostics);
+  state.buildDiagnosticCollection.set(uri, diagnostics);
 }
 
 export {

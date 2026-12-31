@@ -31,8 +31,8 @@ async function runInCrt() {
   // Start the worker and the screen now, while the file is saved and compiled.
   getCompileWorkerClient().prepare();
 
-  // Save if dirty
-  if (document.isDirty) await document.save();
+  // Save if dirty. A new file, such as a lesson, runs without asking for a name.
+  if (document.isDirty && !document.isUntitled) await document.save();
 
   const webviewManager = getWebviewManager();
   let openedPanel = null;

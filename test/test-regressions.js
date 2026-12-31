@@ -9,6 +9,7 @@
  * - Stopping a build stops the programs QB64 started, not just QB64.
  * - Compiler output split in the middle of a UTF-8 character stays readable.
  * - One save reads and parses the file once.
+ * - F5, compiler presets, late checks and new files: see "Problems, builds and keys".
  */
 
 'use strict';
@@ -104,7 +105,11 @@ const vscodeMock = {
     }
   },
   DiagnosticSeverity: { Error: 0, Warning: 1 },
-  Diagnostic: class {},
+  Diagnostic: class {
+    constructor(range, message, severity) {
+      Object.assign(this, { range, message, severity });
+    }
+  },
   RelativePattern: class {},
   window: { createTextEditorDecorationType: () => ({}) },
   workspace: {
@@ -571,6 +576,96 @@ test('A program ends only after all its output has gone out', async () => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
   await closed;
   assert(output.trim() === `${'abcdef'.repeat(1500)}last`, `Only ${output.length} characters arrived`);
+});
+
+// ── Problems, builds and keys ────────────────────────────────────────────────
+
+test('F5 is left to the debugger while a program is debugged', async () => {
+  const { keybindings } = require(path.resolve('package.json')).contributes;
+  const { when } = keybindings.find(({ command }) => command === 'qbasic-nexus.compileAndRun');
+  assert(/!inDebugMode/.test(when), 'F5 would compile again instead of continuing');
+});
+
+test('The $qb64 problem matcher reads the compiler output', async () => {
+  const { pattern } = require(path.resolve('package.json')).contributes.problemMatchers[0];
+  const read = (line) => new RegExp(pattern.regexp).exec(line)?.slice(1);
+  assertText(JSON.stringify(read('src/game.bas:12: warning: unused variable')), JSON.stringify(['src/game.bas', '12', 'warning', 'unused variable']));
+  assertText(JSON.stringify(read('C:\\qb\\lib.bi:3: Syntax error')), JSON.stringify(['C:\\qb\\lib.bi', '3', undefined, 'Syntax error']));
+  assert(!read('game.bas compiled'), 'Matched a line without a position');
+});
+
+test('Every preset of compiler arguments is one that QB64 knows', async () => {
+  const { COMPILER_ARGS_PRESETS } = require('../src/extension/systemSettings');
+  for (const { label, detail, value } of COMPILER_ARGS_PRESETS) {
+    for (const arg of value.split(' ').filter(Boolean)) {
+      assert(['-w', '-e'].includes(arg), label + ' passes ' + arg);
+    }
+    // -e makes declarations mandatory; it does not turn warnings into errors.
+    if (/-e/.test(value)) assert(/declar/i.test(detail), 'Wrong description of -e: ' + detail);
+  }
+});
+
+test('A check that ends after its file was closed shows no problems', async () => {
+  const { IncrementalLinter } = require('../src/managers/IncrementalLinter');
+  const client = require('../src/managers/LintWorkerClient').getLintWorkerClient();
+  const { lint } = client;
+  let finish;
+  client.lint = () => new Promise((resolve) => (finish = resolve));
+  try {
+    const linter = new IncrementalLinter();
+    const document = {
+      uri: fileUri(path.join(root, 'closed.bas')),
+      languageId: 'qbasic',
+      version: 1,
+      lineCount: 1,
+      getText: () => 'GOTO x',
+      lineAt: () => ({ text: 'GOTO x' }),
+    };
+    const shown = [];
+    linter.schedule(document, { set: (uri) => shown.push(uri) }, 1);
+    await waitFor(() => finish, 'the check');
+    linter.removeDocument(document.uri.toString());
+    finish([{ line: 0, column: 0, message: 'Label not found' }]);
+    await delay(20);
+    assert(shown.length === 0, 'The problems of a closed file came back');
+  } finally {
+    client.lint = lint;
+  }
+});
+
+test('Compiling a new file builds the file it was saved to', async () => {
+  const compilerModule = require('../src/extension/qb64Compiler');
+  const { executeCompile } = require('../src/extension/compileCommand');
+  const saved = makeDocument(path.join(root, 'saved.bas'), 'PRINT 1');
+  const untitled = makeDocument('Untitled-1', 'PRINT 1', {
+    fsPath: 'Untitled-1',
+    scheme: 'untitled',
+    toString: () => 'untitled:Untitled-1',
+  });
+  Object.assign(untitled, { isDirty: true, isUntitled: true, save: async () => true });
+
+  const built = [];
+  const descriptor = Object.getOwnPropertyDescriptor(compilerModule, 'runQB64Compiler');
+  const { workspace, window } = vscodeMock;
+  Object.defineProperty(compilerModule, 'runQB64Compiler', {
+    configurable: true,
+    value: async (document) => built.push(document),
+  });
+  window.activeTextEditor = { document: untitled };
+  window.showWarningMessage = async () => undefined;
+  workspace.openTextDocument = async (uri) => (uri === saved.uri ? saved : undefined);
+  try {
+    workspace.save = async () => saved.uri;
+    await executeCompile(false);
+    assert(built.length === 1 && built[0] === saved, 'Built ' + built[0]?.uri.fsPath);
+    // Canceling the Save dialog builds nothing.
+    workspace.save = async () => undefined;
+    await executeCompile(false);
+    assert(built.length === 1, 'Built a file that was not saved');
+  } finally {
+    Object.defineProperty(compilerModule, 'runQB64Compiler', descriptor);
+    delete window.activeTextEditor;
+  }
 });
 
 (async () => {

@@ -27,10 +27,20 @@ async function executeCompile(shouldRun) {
     return;
   }
 
-  const document = editor.document;
+  let document = editor.document;
 
-  // Auto-save if dirty
-  if (document.isDirty) {
+  if (document.isUntitled) {
+    // Saving a new file opens another document, with the chosen name.
+    const savedUri = await vscode.workspace.save(document.uri);
+    if (!savedUri) {
+      vscode.window.showWarningMessage(
+        '💾 File must be saved before compiling.',
+      );
+      return;
+    }
+    document = await vscode.workspace.openTextDocument(savedUri);
+  } else if (document.isDirty) {
+    // Auto-save if dirty
     const saved = await document.save();
     if (!saved) {
       vscode.window.showWarningMessage(

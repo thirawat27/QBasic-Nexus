@@ -47,7 +47,7 @@ try {
   let published = null;
 
   vscode.workspace.textDocuments = [document];
-  state.diagnosticCollection = {
+  state.buildDiagnosticCollection = {
     set(publishedUri, diagnostics) {
       published = { uri: publishedUri, diagnostics };
     },

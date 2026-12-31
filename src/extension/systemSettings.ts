@@ -18,13 +18,8 @@ const COMPILER_ARGS_PRESETS = Object.freeze([
     value: '-w',
   },
   {
-    label: 'Warnings + Debug',
-    detail: 'Pass -w -g for warnings and debug information',
-    value: '-w -g',
-  },
-  {
-    label: 'Warnings as Errors',
-    detail: 'Pass -w -e for stricter builds',
+    label: 'Warnings + Explicit',
+    detail: 'Pass -w -e: every variable must be declared, as with OPTION _EXPLICIT',
     value: '-w -e',
   },
 ]);
@@ -448,6 +443,7 @@ async function selectLineNumberSettings() {
 }
 
 export {
+  COMPILER_ARGS_PRESETS,
   showSystemQuickActions,
   selectAutoFormat,
   selectCompilerArgs,

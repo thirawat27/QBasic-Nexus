@@ -114,8 +114,8 @@ class IncrementalLinter {
   }
 
   /**
-   * Cancel and remove state for a closed document.
-   * Called from extension.js onDidCloseTextDocument to prevent memory leaks.
+   * Cancel and remove state for a document that is closed or no longer linted.
+   * Called from extension.js to prevent memory leaks.
    * @param {string} uriKey
    */
   removeDocument(uriKey) {
@@ -183,6 +183,9 @@ class IncrementalLinter {
         priority: 100,
       });
       state.lastLintMs = Date.now() - startedAt;
+
+      // The file was closed, or linting was turned off, in the meantime.
+      if (this._docStates.get(document.uri.toString()) !== state) return;
 
       if (
         document.version !== scheduledVersion ||

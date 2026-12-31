@@ -222,7 +222,7 @@ class TutorialManager {
       '```',
       '',
       '---',
-      '_Write your solution in the editor on the left, then press **F5** to run it._',
+      '_Write your solution in the editor on the left, then run it with **QBasic Run in Retro CRT 📺** (the button at the top right of the editor)._',
       '_When your output matches the objective, the lesson is automatically marked complete!_ 🏆',
     ].join('\n');
   }

@@ -412,6 +412,22 @@ async function run() {
     return places;
   });
 
+  await test('problems follow the linting setting and go away with the file', async () => {
+    const document = await vscode.workspace.openTextDocument({ language: 'qbasic', content: 'GOTO nowhere\n' });
+    await vscode.window.showTextDocument(document);
+    const found = () => vscode.languages.getDiagnostics(document.uri).filter((d) => d.source === 'QBasic Nexus');
+    const config = () => vscode.workspace.getConfiguration('qbasic-nexus');
+    await waitFor(() => found().length > 0);
+    await config().update('enableLinting', false, vscode.ConfigurationTarget.Global);
+    await waitFor(() => found().length === 0);
+    await config().update('enableLinting', undefined, vscode.ConfigurationTarget.Global);
+    await waitFor(() => found().length > 0);
+    await vscode.window.showTextDocument(document);
+    await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+    await waitFor(() => document.isClosed);
+    await waitFor(() => found().length === 0);
+  });
+
   await test('build task compiles with QB64', async () => {
     const doc = await open('build-ok.bas');
     const tasks = await vscode.tasks.fetchTasks({ type: 'qb64' });
@@ -442,6 +458,27 @@ async function run() {
       return found.length ? found : null;
     }, 180000, 500);
     return errors.map((d) => `line ${d.range.start.line + 1}: ${d.message.split('\n')[0]}`).join(' / ');
+  });
+
+  await test('a build keeps the problems the linter found', async () => {
+    if (!process.env.QB64_PATH) return 'skipped: QB64_PATH is not set';
+    const doc = await open('build-error.bas');
+    const file = workspaceFile('lint-warning.bas');
+    fs.writeFileSync(file.fsPath, 'GOTO nowhere\n');
+    const other = await vscode.workspace.openTextDocument(file);
+    await vscode.window.showTextDocument(other);
+    const linted = () => vscode.languages.getDiagnostics(file).filter((d) => d.source === 'QBasic Nexus');
+    const built = () => vscode.languages.getDiagnostics(doc.uri).filter((d) => d.source === 'QB64');
+    await waitFor(() => linted().length > 0);
+    await vscode.window.showTextDocument(doc);
+    await vscode.commands.executeCommand('qbasic-nexus.compile');
+    assert(built().length > 0, 'no build errors');
+    assert(linted().length > 0, 'the build removed the problems of another file');
+    // Switching between files must not remove the build errors either.
+    await vscode.window.showTextDocument(other);
+    await vscode.window.showTextDocument(doc);
+    await sleep(1500);
+    assert(built().length > 0, 'switching files removed the build errors');
   });
 
   await test('debugger stops at a breakpoint and runs to the end', async () => {

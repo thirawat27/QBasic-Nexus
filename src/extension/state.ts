@@ -15,6 +15,7 @@ const state = {
   terminalKey: null,
   autoDetectedCompilerPath: null,
   diagnosticCollection: null,
+  buildDiagnosticCollection: null,
   compatDiagnosticCollection: null,
   insightDiagnosticCollection: null,
   compilerIdentity: null,

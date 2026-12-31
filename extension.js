@@ -115,6 +115,19 @@ function getTutorialManager() {
   return _TutorialManager;
 }
 
+/** Forget a document's lint state and take its problems off the list. */
+function stopLinting(uri) {
+  getIncrementalLinter().removeDocument(uri.toString());
+  state.diagnosticCollection?.delete(uri);
+}
+
+/** Look for problems in a document that came into view. */
+function checkDocument(document) {
+  lintDocument(document);
+  updateCompatDiagnostics(document, { immediate: true });
+  updateInsightDiagnostics(document);
+}
+
 function isQBasicTarget(target) {
   const fsPath = target?.fsPath || target?.uri?.fsPath || '';
   return /\.(?:bas|bi|bm|inc)$/i.test(fsPath);
@@ -156,6 +169,10 @@ async function activate(context) {
   state.diagnosticCollection =
     vscode.languages.createDiagnosticCollection('qbasic-nexus');
   context.subscriptions.push(state.diagnosticCollection);
+  // Apart from the linter's, so that neither removes the problems of the other.
+  state.buildDiagnosticCollection =
+    vscode.languages.createDiagnosticCollection('qbasic-nexus-build');
+  context.subscriptions.push(state.buildDiagnosticCollection);
   state.compatDiagnosticCollection =
     vscode.languages.createDiagnosticCollection('qbasic-nexus-compat');
   context.subscriptions.push(state.compatDiagnosticCollection);
@@ -387,12 +404,17 @@ async function activate(context) {
         if (editor.document.languageId === CONFIG.LANGUAGE_ID) {
           void workspaceAnalyzer.prepareWorkspace(editor.document);
         }
-        lintDocument(editor.document);
-        updateCompatDiagnostics(editor.document, { immediate: true });
-        updateInsightDiagnostics(editor.document);
+        checkDocument(editor.document);
         throttledStatsUpdate(editor.document);
       } else {
         if (state.statsBarItem) state.statsBarItem.hide();
+      }
+    }),
+    // A file can come into view without becoming the active one: in a split
+    // editor, or while the Output panel has the focus.
+    vscode.window.onDidChangeVisibleTextEditors((editors) => {
+      for (const editor of editors) {
+        if (editor !== vscode.window.activeTextEditor) checkDocument(editor.document);
       }
     }),
     vscode.workspace.onDidChangeTextDocument((e) => {
@@ -471,6 +493,14 @@ async function activate(context) {
         }
       }
 
+      if (e.affectsConfiguration(`${CONFIG.SECTION}.${CONFIG.ENABLE_LINT}`)) {
+        // Turned on, the visible files are checked; turned off, none is shown.
+        for (const doc of vscode.workspace.textDocuments) stopLinting(doc.uri);
+        for (const editor of vscode.window.visibleTextEditors) {
+          lintDocument(editor.document);
+        }
+      }
+
       if (
         e.affectsConfiguration(`${CONFIG.SECTION}.${CONFIG.COMPILER_PATH}`) ||
         e.affectsConfiguration(`${CONFIG.SECTION}.${CONFIG.WARN_QB64PE_ONLY}`)
@@ -523,7 +553,7 @@ async function activate(context) {
     }),
     // Memory leak fix: remove incremental linter state when doc is closed
     vscode.workspace.onDidCloseTextDocument((doc) => {
-      getIncrementalLinter().removeDocument(doc.uri.toString());
+      stopLinting(doc.uri);
       removeCompatDiagnostics(doc.uri);
       removeInsightDiagnostics(doc.uri);
       invalidateCache(doc.uri);
@@ -539,9 +569,9 @@ async function activate(context) {
     if (doc.languageId === CONFIG.LANGUAGE_ID) {
       void workspaceAnalyzer.prepareWorkspace(doc);
     }
-    lintDocument(doc);
     updateCodeStats(doc);
   }
+  for (const { document } of vscode.window.visibleTextEditors) lintDocument(document);
 
   void refreshCompilerIdentity();
 
@@ -572,6 +602,7 @@ function deactivate() {
   state.statsBarItem?.dispose();
   state.outputChannel?.dispose();
   state.diagnosticCollection?.dispose();
+  state.buildDiagnosticCollection?.dispose();
   state.compatDiagnosticCollection?.dispose();
   state.insightDiagnosticCollection?.dispose();
   state.terminal?.dispose();
@@ -582,6 +613,7 @@ function deactivate() {
   state.statsBarItem = null;
   state.outputChannel = null;
   state.diagnosticCollection = null;
+  state.buildDiagnosticCollection = null;
   state.compatDiagnosticCollection = null;
   state.insightDiagnosticCollection = null;
   state.terminal = null;

@@ -306,7 +306,7 @@
             {
                 "command": "qbasic-nexus.compileAndRun",
                 "key": "f5",
-                "when": "resourceLangId == qbasic"
+                "when": "resourceLangId == qbasic && !inDebugMode"
             },
             {
                 "command": "qbasic-nexus.compile",
@@ -367,7 +367,7 @@
                 "qbasic-nexus.compilerArgs": {
                     "type": "string",
                     "default": "",
-                    "markdownDescription": "Additional arguments for the QB64 compiler.\n\n**Examples:** `-w` (warnings), `-g` (debug)",
+                    "markdownDescription": "Additional arguments for the QB64 compiler.\n\n**Examples:** `-w` (show warnings), `-e` (every variable must be declared)",
                     "scope": "resource"
                 },
                 "qbasic-nexus.compileWorkerMaxQueueSize": {
@@ -547,7 +547,7 @@
                     "${workspaceFolder}"
                 ],
                 "pattern": {
-                    "regexp": "^(.+.(?:bas|bi|bm|inc)):(d+):s*(?:(error|warning)s*:s*)?(.*)$",
+                    "regexp": "^(.+\\.(?:bas|bi|bm|inc)):(\\d+):\\s*(?:(error|warning)\\s*:\\s*)?(.*)$",
                     "file": 1,
                     "line": 2,
                     "severity": 3,
