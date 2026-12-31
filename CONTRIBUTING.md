@@ -1,353 +1,154 @@
 # Contributing to QBasic Nexus
 
-Thank you for your interest in contributing to QBasic Nexus! This document provides guidelines and instructions for contributing.
+Thank you for helping. This page takes you from a fresh copy of the code to a pull request.
 
-## Code of Conduct
+Be respectful, keep feedback constructive and help others learn.
 
-- Be respectful and inclusive
-- Focus on constructive feedback
-- Help others learn and grow
-- Follow the project's coding standards
+## 1. Set up
 
-## Getting Started
+You need Node.js 22 or newer, Git, and VS Code 1.125.0 or newer. QB64 is only needed for the tests that build real programs.
 
-### Prerequisites
-- Node.js 22.x or higher
-- npm 9.x or higher
-- VS Code 1.125.0 or higher
-- Git 2.x or higher
-- Basic knowledge of JavaScript and QBasic
-- ESLint 10.x (installed via npm)
+1. Fork the repository on GitHub.
+2. Get your copy and install what it needs:
 
-### Setup Development Environment
-
-1. **Fork and Clone**
    ```bash
    git clone https://github.com/YOUR_USERNAME/QBasic-Nexus.git
    cd QBasic-Nexus
-   ```
-
-2. **Install Dependencies**
-   ```bash
    npm install
    ```
 
-3. **Verify Setup**
+3. Check that everything works:
+
    ```bash
-   npm run lint           # Lint the project
-   npm run compile        # Build TypeScript + JavaScript into out/
-   npm run test:compiler  # Compiler smoke suite (run after compile)
-   npm run test:vscode    # Integration tests in a real VS Code (opens a window;
-                          # set QB64_PATH to include build and debugger tests)
-   npm run test:variables # Runtime behavior suite
-   npm run test:features  # Editor feature suite
-   npm test               # Full CI-equivalent suite (includes pretest lint)
+   npm test
    ```
 
-4. **Open in VS Code**
+   **You should see:** every suite ends with 0 failed.
+
+4. Open the folder in VS Code and press `F5`. A second window opens with your version of the extension. After a change, run `npm run compile` (or keep `npm run watch` running) and press `Ctrl+R` in that window.
+
+## 2. Make a change
+
+1. Create a branch from `main`:
+
    ```bash
-   code .
+   git switch -c fix/short-description
    ```
 
-5. **Start Debugging**
-   - Press `F5` to launch Extension Development Host
-   - Test your changes in the new VS Code window
+   Use `feature/`, `fix/` or `docs/` at the start.
 
-## Development Workflow
+2. For a bug, first write a test that fails because of it. Then fix the bug.
+3. Follow the style of the code around your change.
+4. If something changes for users, update the matching page in the table under [Documentation](#documentation).
 
-### Branch Strategy
-- `main` - Stable, production-ready code
-- `develop` - Integration branch for features
-- `feature/*` - New features
-- `fix/*` - Bug fixes
-- `docs/*` - Documentation updates
+### Where things are
 
-### Making Changes
+| Folder | Contents |
+| --- | --- |
+| `extension.js` | Start of the extension; registers everything |
+| `src/extension` | Commands, building, settings, status bar |
+| `src/providers` | Editor features such as completion, hover and rename |
+| `src/shared` | Logic without VS Code, shared by the rest |
+| `src/compiler` | The BASIC to JavaScript compiler |
+| `src/webview` | The Retro CRT and the ASCII chart |
+| `src/debug` | The QB64-PE debugger |
+| `src/managers`, `src/workers` | Background checks and builds, tutorial, Retro CRT panel |
+| `src/tutorials` | The lessons |
+| `snippets`, `syntaxes` | Snippets and highlighting |
+| `test` | Tests. Programs with the output of the real QB64 are in `test/fixtures` |
 
-1. **Create a Branch**
-   ```bash
-   git checkout -b feature/your-feature-name
-   ```
+### Code rules
 
-2. **Make Your Changes**
-   - Follow coding standards (see below)
-   - Write clear, descriptive commit messages
-   - Add tests for new features
-   - Update documentation
+- New code is TypeScript. Existing JavaScript files are type-checked too.
+- `tsc` compiles everything to `out/`. The extension and the tests run from there, so compile before you test.
+- Keep logic free of the `vscode` module where you can, so tests can run it directly.
+- 2 spaces, single quotes, semicolons, about 100 characters per line.
+- Files are `camelCase.ts`, classes `PascalCase`, functions `camelCase`, constants `UPPER_SNAKE_CASE`.
+- Check input from outside, and never build a shell command from text.
 
-3. **Test Your Changes**
-   ```bash
-   npm run lint              # Check code style
-   npm run test:compiler     # Run transpiler tests
-   npm run test:run          # Run compile-and-run smoke tests
-   npm run test:variables    # Run runtime behavior tests
-   npm run test:features     # Run editor feature tests
-   npm run test:integration  # Run compiler integration tests
-   npm run test:autodetect   # Run QB64 autodetect tests
-   npm run test:workspace    # Run multi-workspace analysis tests
-   npm run test:webview      # Run webview manager tests
-   npm run test:todo         # Run TODO provider tests
-   npm test                  # Run full suite (same command used in CI)
-   npm run benchmark         # Run performance benchmarks (optional)
-   ```
+## 3. Test
 
-4. **Commit Your Changes**
-   ```bash
-   git add .
-   git commit -m "feat: add new feature description"
-   ```
+| Command | What it runs | When |
+| --- | --- | --- |
+| `npm run lint` | Style check | Always |
+| `npm test` | Lint, compile and all suites, as in CI | Before every pull request |
+| `npm run test:regressions` | One suite; the others are listed in `package.json` | While you work, after `npm run compile` |
+| `npm run test:vscode` | Tests in a real VS Code window | For changes to editor features, building or debugging |
+| `npm run benchmark` | Speed | For changes to the compiler or the checks |
 
-5. **Push and Create PR**
-   ```bash
-   git push origin feature/your-feature-name
-   ```
-   Then create a Pull Request on GitHub
+`npm run test:vscode` opens a window with an empty profile; your own settings are not touched. To include the tests that build and debug, name your compiler:
 
-## Coding Standards
-
-### TypeScript and JavaScript
-- New code goes in TypeScript (`.ts`). `src/shared`, `src/providers`, `src/debug`, `src/extension` and `src/commands` are TypeScript; the compiler, parser, managers, workers and `src/webview` are still JavaScript, type-checked through `checkJs`.
-- `tsc` compiles everything into `out/` (`npm run compile`, or `npm run watch` while developing). The extension runs from `out/extension.js`, and tests run from `out/test`.
-- The CRT and ASCII chart webviews load their HTML, CSS and scripts straight from `src/webview`, so those files are not bundled.
-- Prefer pure modules with no `vscode` import for logic (see `src/shared`), so tests can run them directly.
-
-### Style
-- Use ES6+ features
-- 2 spaces for indentation
-- Single quotes for strings
-- Semicolons required
-- Max line length: 100 characters
-- Use JSDoc comments for functions
-
-### Example
-```javascript
-/**
- * Compile QBasic source code
- * @param {string} source - QBasic source code
- * @returns {CompilationResult}
- */
-function compile(source) {
-  if (!source) {
-    throw new Error('Source code is required');
-  }
-  // Implementation
-}
+```powershell
+$env:QB64_PATH = 'C:\QB64\qb64.exe'
+npm run test:vscode
 ```
 
-### File Organization
-```
-src/
-├── compiler/       # Compilation engine
-├── providers/      # Language providers
-├── managers/       # State managers
-├── extension/      # Extension features
-└── webview/        # CRT runtime
-```
+New tests go into `test/test-*.js`. Do not weaken or skip a test to make it pass.
 
-### Naming Conventions
-- Files: `kebab-case.js`
-- Classes: `PascalCase`
-- Functions: `camelCase`
-- Constants: `UPPER_SNAKE_CASE`
-- Private methods: `_prefixWithUnderscore`
+## 4. Open a pull request
 
-## Testing
+1. Commit with a short message in this form:
 
-### Writing Tests
-- Place tests in `test/` directory
-- Name test files: `test-*.js`
-- Use descriptive test names
-- Test both success and failure cases
+   ```bash
+   git commit -m "fix: keep line numbers that GOTO uses"
+   ```
 
-### Example Test
-```javascript
-function testTranspiler() {
-  const source = 'PRINT "Hello"';
-  const result = transpile(source);
+   Start with `feat:`, `fix:`, `docs:`, `test:` or `chore:`.
 
-  if (!result.includes('console.log')) {
-    throw new Error('PRINT not transpiled correctly');
-  }
+2. Push the branch and open a pull request to `main`:
 
-  console.log('✅ Test passed');
-}
-```
+   ```bash
+   git push -u origin fix/short-description
+   ```
 
-### Running Tests
-```bash
-npm test                    # Full suite (includes lint via pretest)
-npm run test:compiler       # Transpiler tests
-npm run test:run            # Compile-and-run smoke tests
-npm run test:variables      # Runtime behavior tests
-npm run test:features       # Editor feature tests
-npm run test:integration    # Integration tests
-npm run test:autodetect     # Autodetect tests
-npm run test:workspace      # Workspace analysis tests
-npm run test:webview        # Webview manager tests
-npm run test:todo           # TODO provider tests
-npm run benchmark           # Performance benchmarks
-npm run test:all            # All tests + benchmarks
-```
+3. In the description, say what was wrong or missing, what you changed and how you tested it. Add a picture if it can be seen.
+
+CI then runs the tests on Windows, macOS and Linux. All of them have to pass before the review.
 
 ## Documentation
 
-### Code Documentation
-- Add JSDoc comments to all public functions
-- Explain complex algorithms
-- Document parameters and return values
-- Include usage examples
+`README.md` is the short front page. Details go into one page in `docs`, and other pages link to it.
 
-### User Documentation
-- Update README.md for user-facing changes
-- Add examples for new features
-- Update configuration guide
-- Keep troubleshooting section current
+| Page | Contents |
+| --- | --- |
+| [getting-started.md](docs/getting-started.md) | Installation and the first program |
+| [features.md](docs/features.md) | What the editor does |
+| [commands.md](docs/commands.md) | Every command and shortcut |
+| [configuration.md](docs/configuration.md) | Every setting |
+| [retro-crt.md](docs/retro-crt.md) | Running without QB64, and its limits |
+| [debugging-and-tasks.md](docs/debugging-and-tasks.md) | Debugger and build tasks |
+| [snippets.md](docs/snippets.md) | Snippets |
+| [tutorial.md](docs/tutorial.md) | The lessons |
+| [troubleshooting.md](docs/troubleshooting.md) | Problems and solutions |
 
-## Pull Request Process
+Write steps in the order the reader does them, and say what they should see.
 
-### Before Submitting
-- [ ] Code follows style guidelines
-- [ ] All tests pass
-- [ ] No linting errors
-- [ ] Documentation updated
-- [ ] Commit messages are clear
-- [ ] Branch is up to date with main
+## Release (maintainers)
 
-### PR Description Template
-```markdown
-## Description
-Brief description of changes
+1. Set the version, for example:
 
-## Type of Change
-- [ ] Bug fix
-- [ ] New feature
-- [ ] Breaking change
-- [ ] Documentation update
-
-## Testing
-- [ ] All tests pass
-- [ ] Added new tests
-- [ ] Manual testing completed
-
-## Checklist
-- [ ] Code follows style guidelines
-- [ ] Self-review completed
-- [ ] Documentation updated
-- [ ] No new warnings
-```
-
-### Review Process
-1. Automated checks run (linting, tests)
-2. Code review by maintainer
-3. Requested changes (if any)
-4. Approval and merge
-
-## Areas for Contribution
-
-### High Priority
-- [ ] Increase test coverage across compiler/runtime/editor suites
-- [ ] Add more interactive tutorials (currently 150 lessons)
-- [ ] Improve error messages and diagnostics
-- [ ] Performance optimizations (cache, linting)
-- [ ] Documentation improvements and translations
-- [ ] Add more code snippets
-- [ ] Improve QB64 auto-detection
-
-### Feature Requests
-- [ ] Additional QB64 compatibility features
-- [ ] More graphics modes support
-- [ ] Debugging support with breakpoints
-- [ ] Source maps for better error tracking
-- [ ] TypeScript migration (gradual)
-- [ ] Multi-file project support
-- [ ] Refactoring tools
-
-### Bug Fixes
-- Check GitHub Issues for open bugs
-- Reproduce the issue locally
-- Write a test that fails
-- Fix the bug
-- Verify test passes
-- Submit PR with fix
-
-## Performance Guidelines
-
-### Optimization Priorities
-1. **Correctness** - Code must work correctly
-2. **Readability** - Code must be maintainable
-3. **Performance** - Optimize hot paths only
-
-### Performance Tips
-- Use caching for expensive operations
-- Lazy load heavy modules
-- Batch DOM operations
-- Use object pooling for frequently created objects
-- Profile before optimizing
-
-## Security Guidelines
-
-### Security Checklist
-- [ ] Validate all user inputs
-- [ ] Escape shell commands properly
-- [ ] Limit resource usage
-- [ ] Handle errors gracefully
-- [ ] No eval() or similar functions
-- [ ] Safe file operations only
-
-### Reporting Security Issues
-- **DO NOT** open public issues for security vulnerabilities
-- Email maintainer directly
-- See SECURITY.md for details
-
-## Release Process
-
-### Version Numbering
-- Major: Breaking changes (2.0.0)
-- Minor: New features (1.6.0)
-- Patch: Bug fixes (1.5.1)
-
-### Release Checklist
-Publishing is automated by `.github/workflows/release.yml`, which builds one `.vsix` and publishes it to both the VS Code Marketplace and Open VSX, then attaches it to a GitHub Release.
-
-1. Bump `version` in `package.json` (e.g. `npm version patch --no-git-tag-version`)
-2. Add a `## [x.y.z] - YYYY-MM-DD` section to CHANGELOG.md (used as the release notes)
-3. Run `npm test` and optionally `npx @vscode/vsce package` to try the `.vsix` locally
-4. Commit and push to `main`
-5. Tag and push the tag — the tag must equal `v` + the `package.json` version:
    ```bash
-   git tag v1.6.3
-   git push origin v1.6.3
+   npm version patch --no-git-tag-version
    ```
-6. Watch the **Release** workflow in the Actions tab. To re-run for an existing tag, use **Run workflow** and enter the tag.
 
-Required repository secrets: `VSCE_PAT` (Marketplace) and `OVSX_PAT` (Open VSX). If one is missing, that registry is skipped with a warning; already-published versions are skipped, so re-runs are safe.
+2. Add a `## [x.y.z] - YYYY-MM-DD` section to `CHANGELOG.md`. It becomes the release notes.
+3. Run `npm test` and `npm run test:vscode`.
+4. Commit, push to `main` and wait until CI has passed.
+5. Push a tag that is `v` and the version:
 
-## Getting Help
+   ```bash
+   git tag v2.1.0
+   git push origin v2.1.0
+   ```
 
-### Resources
-- **Documentation**: README.md
-- **Issues**: GitHub Issues
-- **Discussions**: GitHub Discussions
+6. Watch the **Release** workflow in the Actions tab. It publishes one `.vsix` to the VS Code Marketplace and Open VSX, and attaches it to a GitHub release.
 
-### Questions
-- Check existing issues first
-- Search documentation
-- Ask in GitHub Discussions
-- Be specific and provide examples
+The workflow needs the repository secrets `VSCE_PAT` and `OVSX_PAT`. A registry without its secret is skipped with a warning. Running the workflow again for the same tag is safe.
 
-## Recognition
+If a release is broken, fix the problem and release the next patch version. Users can go back with **Install Specific Version...** in the menu of the extension.
 
-Contributors will be:
-- Listed in CHANGELOG.md
-- Credited in release notes
-- Mentioned in README.md (for significant contributions)
+## Questions
 
-## License
+Search the [issues](https://github.com/thirawat27/QBasic-Nexus/issues) first, then open a new one.
 
-By contributing, you agree that your contributions will be licensed under the MIT License.
-
----
-
-**Thank you for contributing to QBasic Nexus!** 🚀
-
-Your contributions help make this the best QBasic/QB64 development environment for VS Code.
+By contributing, you agree that your work is licensed under the [MIT License](LICENSE).
