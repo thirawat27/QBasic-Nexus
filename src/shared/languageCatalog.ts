@@ -425,7 +425,7 @@ const EXACT_KEYWORD_SYNTAX_HINTS = Object.freeze({
   _GETPTR: '_GETPTR(...)',
   _ICON: '_ICON ...',
   _INPOKE: '_INPOKE ...',
-  _INSTRREV: '_INSTRREV(text$, find$[, start])',
+  _INSTRREV: '_INSTRREV([start,] text$, find$)',
   INTERRUPT: 'INTERRUPT interruptNumber, inRegs, outRegs',
   INTERRUPTX: 'INTERRUPTX interruptNumber, inRegs, outRegs',
   IOCTL: 'IOCTL #fileNum, controlString$',
@@ -514,6 +514,9 @@ const EXACT_KEYWORD_EXAMPLE_HINTS = Object.freeze({
   _CONNECTED: '```qbasic\nIF _CONNECTED(client&) THEN PRINT "Online"\n```',
 });
 
+// Functions whose first parameter can be left out.
+const OPTIONAL_START_FUNCTIONS = new Set(['INSTR', '_INSTRREV']);
+
 const EXACT_FUNCTION_PARAM_HINTS = Object.freeze({
   BIN$: ['value'],
   CBOOL: ['value'],
@@ -539,9 +542,14 @@ const EXACT_FUNCTION_PARAM_HINTS = Object.freeze({
   MKS$: ['value'],
   OCT$: ['value'],
   PEEK: ['address'],
+  PLAY: ['dummy'],
+  PMAP: ['coordinate', 'functionNumber'],
   POINT: ['x', 'y'],
   POS: ['dummy'],
   SADD: ['stringVariable'],
+  SCREEN: ['row', 'column', 'colorFlag'],
+  STICK: ['direction'],
+  STRIG: ['button'],
   TRUE: [],
   VARPTR: ['variable'],
   'VARPTR$': ['variable'],
@@ -550,13 +558,16 @@ const EXACT_FUNCTION_PARAM_HINTS = Object.freeze({
   _ALPHA32: ['colorValue'],
   _AXIS: ['axisNumber'],
   _BIN$: ['value'],
+  _BLEND: ['imageHandle'],
   _BLUE: ['colorValue'],
   _BLUE32: ['colorValue'],
   _BUTTON: ['buttonNumber'],
   _BUTTONCHANGE: ['buttonNumber'],
   _CAPSLOCK: [],
+  _CLEARCOLOR: ['imageHandle'],
   '_CLIPBOARD$': [],
   _COLORCHOOSERDIALOG: ['initialColor'],
+  _COMMANDCOUNT: [],
   _CONNECTED: [],
   '_CONNECTIONADDRESS$': [],
   _CONSOLEINPUT: [],
@@ -570,9 +581,11 @@ const EXACT_FUNCTION_PARAM_HINTS = Object.freeze({
   _CVS: ['bytes$'],
   '_CWD$': [],
   _DAY: [],
+  _DEFAULTCOLOR: ['imageHandle'],
   _DESKTOPHEIGHT: [],
   _DESKTOPWIDTH: [],
   '_DEVICE$': ['deviceNumber'],
+  _DEVICEINPUT: ['deviceNumber'],
   _DEVICES: [],
   '_DIR$': ['filespec'],
   _DIREXISTS: ['path$'],
@@ -586,15 +599,17 @@ const EXACT_FUNCTION_PARAM_HINTS = Object.freeze({
   _FILEEXISTS: ['path$'],
   '_FILES$': ['filespec'],
   _FLOOR: ['value'],
+  _FONT: ['imageHandle'],
   _FONTHEIGHT: ['fontHandle'],
   _FONTWIDTH: ['fontHandle'],
   _FREEFONT: ['fontHandle'],
+  _FREETIMER: [],
   '_FULLPATH$': ['path$'],
   _GREEN: ['colorValue'],
   _GREEN32: ['colorValue'],
   _HEIGHT: ['imageHandle'],
   _HOUR: [],
-  _INSTRREV: ['text', 'find', 'start'],
+  _INSTRREV: ['start', 'text', 'find'],
   _KEYDOWN: ['scanCode'],
   _KEYHIT: [],
   _LASTAXIS: [],
@@ -605,6 +620,7 @@ const EXACT_FUNCTION_PARAM_HINTS = Object.freeze({
   _LOADFONT: ['path$', 'size'],
   _LOADIMAGE: ['path$', 'mode'],
   _LOG10: ['value'],
+  _MEMSOUND: ['soundHandle', 'channel'],
   _MINUTE: [],
   '_MK$': ['value'],
   '_MKD$': ['value'],
@@ -623,7 +639,11 @@ const EXACT_FUNCTION_PARAM_HINTS = Object.freeze({
   _OPENCONNECTION: ['handle'],
   _OPENHOST: ['port'],
   '_OS$': [],
+  _PALETTECOLOR: ['attribute', 'imageHandle'],
   _PI: [],
+  _PIXELSIZE: ['imageHandle'],
+  _PRINTMODE: ['imageHandle'],
+  _PRINTWIDTH: ['text$', 'imageHandle'],
   _READBIT: ['value', 'bit'],
   _RED: ['colorValue'],
   _RED32: ['colorValue'],
@@ -638,14 +658,19 @@ const EXACT_FUNCTION_PARAM_HINTS = Object.freeze({
   '_RIGHTOF$': ['text', 'delimiter'],
   '_RIGHTOFLAST$': ['text', 'delimiter'],
   _SCREENEXISTS: ['screenHandle'],
+  _SCREENIMAGE: ['column1', 'row1', 'column2', 'row2'],
   _SCROLLLOCK: [],
   _SECOND: [],
   _SETBIT: ['value', 'bit'],
   _SHL: ['value', 'shift'],
   _SHR: ['value', 'shift'],
   '_SELECTFOLDERDIALOG$': ['title$'],
+  _SMOOTH: ['imageHandle'],
+  _SNDCOPY: ['soundHandle'],
   _SNDGETPOS: ['soundHandle'],
   _SNDLEN: ['soundHandle'],
+  _SNDOPEN: ['fileName$'],
+  _SNDPAUSED: ['soundHandle'],
   _SNDPLAYING: ['soundHandle'],
   '_STARTDIR$': [],
   _STRCMP: ['left$', 'right$'],
@@ -849,24 +874,13 @@ function normalizeParamName(value, index) {
 function parseArrowFunctionParams(implementation) {
   if (typeof implementation !== 'string') return null;
 
-  const compact = implementation.trim();
-  const wrappedMatch = /^\(\(([^)]*)\)\s*=>/.exec(compact);
-  if (wrappedMatch) {
-    return wrappedMatch[1]
-      .split(',')
-      .map((value, index) => normalizeParamName(value, index))
-      .filter(Boolean);
-  }
-
-  const simpleMatch = /^\(([^)]*)\)\s*=>/.exec(compact);
-  if (simpleMatch) {
-    return simpleMatch[1]
-      .split(',')
-      .map((value, index) => normalizeParamName(value, index))
-      .filter(Boolean);
-  }
-
-  return null;
+  // `((a, b) => ...)`, `(a, b) => ...` or `(_runtime.name || ((a, b) => ...))`.
+  const match = /^(?:\(_runtime\.\w+\s*\|\|\s*)?\(?\(([^()]*)\)\s*=>/.exec(implementation.trim());
+  if (!match) return null;
+  if (!match[1].trim()) return [];
+  return match[1]
+    .split(',')
+    .map((value, index) => normalizeParamName(value, index));
 }
 
 function getKeywordFamily(keyword) {
@@ -1180,7 +1194,7 @@ function guessFunctionParams(name, implementation) {
   if (direct) return [...direct];
 
   const parsed = parseArrowFunctionParams(implementation);
-  if (parsed && parsed.length > 0) return parsed;
+  if (parsed) return parsed;
 
   if (name === 'SHELL') return ['command$'];
   if (name.endsWith('$')) return ['value'];
@@ -1190,6 +1204,9 @@ function guessFunctionParams(name, implementation) {
 function buildFunctionSyntax(name, params) {
   if (name === 'SHELL') return 'SHELL [command$]';
   if (params.length === 0) return name;
+  if (OPTIONAL_START_FUNCTIONS.has(name)) {
+    return `${name}([${params[0]},] ${params.slice(1).join(', ')})`;
+  }
   return `${name}(${params.join(', ')})`;
 }
 
@@ -1273,6 +1290,8 @@ export interface FunctionEntry {
   detail: string;
   documentation: string;
   params: string[];
+  /** The first parameter can be left out, as in INSTR([start,] string, find). */
+  isFirstOptional?: boolean;
 }
 
 function buildLanguageCatalog({
@@ -1323,6 +1342,7 @@ function buildLanguageCatalog({
       documentation:
         curated?.documentation || fallbackFunctionDocumentation(name, detail, params),
       params,
+      ...(OPTIONAL_START_FUNCTIONS.has(name) && { isFirstOptional: true }),
     };
   }
 

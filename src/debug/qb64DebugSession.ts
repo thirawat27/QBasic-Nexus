@@ -45,12 +45,16 @@ class QB64DebugSession {
   declare _connectTimer: any;
   declare _handshakePending: any;
   declare _serverV6: any;
+  declare _programFound: any;
 
   /**
    * @param {{
    *   send: (message: object) => void,
    *   compile: (programPath: string, log: (text: string) => void) => Promise<string>,
-   *   launch: (exePath: string, options: {cwd: string, env: Record<string, string>}) => {kill: () => void},
+   *   launch: (exePath: string, options: {cwd: string, env: Record<string, string>}) => {
+   *     kill: () => void,
+   *     connected?: (programPort: number, serverPort: number) => Promise<void>,
+   *   },
    *   readFile?: (filePath: string) => string,
    * }} host
    */
@@ -75,6 +79,7 @@ class QB64DebugSession {
     this._configured = false;
     this._connectTimer = null;
     this._handshakePending = false;
+    this._programFound = null;
   }
 
   // ── DAP plumbing ──────────────────────────────────────────────────────────
@@ -148,6 +153,11 @@ class QB64DebugSession {
     this._stopOnEntry = Boolean(args.stopOnEntry);
 
     const exePath = await this._host.compile(this._program, (text) => this._output(text));
+    if (this._terminated) {
+      // Stopped while it was compiled.
+      this._respond(request);
+      return;
+    }
     const port = await this._listen();
 
     this._output(`Waiting for ${path.basename(exePath)} to connect on port ${port}…`);
@@ -318,6 +328,15 @@ class QB64DebugSession {
     }
     clearTimeout(this._connectTimer);
     this._socket = socket;
+    this._programFound = Promise.resolve(
+      this._process?.connected?.(socket.remotePort, socket.localPort),
+    );
+    if (this._terminated) {
+      // Stopped before the program got here; it has been told to end.
+      socket.on('error', () => {});
+      this._closeServers();
+      return;
+    }
     socket.setNoDelay(true);
     socket.on('data', (chunk) => {
       for (const message of this._reader.push(chunk)) this._onProgramMessage(message);
@@ -424,11 +443,23 @@ class QB64DebugSession {
     for (const resolve of this._stackWaiters.splice(0)) resolve([]);
 
     if (this._socket && !this._socket.destroyed) {
-      if (!kill) this._write('free');
-      this._socket.end();
+      const socket = this._socket;
+      if (kill) {
+        // The program is found by this connection, so it has to stay until then.
+        void this._programFound.finally(() => socket.end());
+      } else {
+        this._write('free');
+        socket.end();
+      }
     }
-    this._server?.close();
-    this._serverV6?.close();
+    if (kill && this._process && !this._socket) {
+      // The program is still starting: it can only be ended once it connects.
+      setTimeout(() => this._closeServers(), CONNECT_TIMEOUT_MS).unref();
+      this._server?.unref();
+      this._serverV6?.unref();
+    } else {
+      this._closeServers();
+    }
     if (kill) {
       try {
         this._process?.kill();
@@ -437,6 +468,11 @@ class QB64DebugSession {
       }
     }
     this._event('terminated');
+  }
+
+  _closeServers() {
+    this._server?.close();
+    this._serverV6?.close();
   }
 
   dispose() {

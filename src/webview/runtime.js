@@ -796,6 +796,9 @@
   // Print batching for performance - coalesces same-style output before DOM work
   const printBatch = createTextRunBuffer();
   let printBatchTimer = null;
+  let printBatchFallback = null;
+  // A window that is minimized or covered draws no frames.
+  const PRINT_BATCH_MAX_WAIT_MS = 100;
   const outputEventBatch = {
     parts: [],
     charCount: 0,
@@ -811,6 +814,7 @@
   const OUTPUT_EVENT_BATCH_MAX_CHARS = 32 * 1024;
 
   function flushPrintBatch() {
+    cancelPrintBatchFlush();
     const runs = printBatch.flush();
     if (runs.length > 0) {
       const fragment = document.createDocumentFragment();
@@ -823,13 +827,20 @@
       screen.scrollTop = screen.scrollHeight;
     }
     flushOutputEventBatch();
-    printBatchTimer = null;
   }
 
   function schedulePrintBatchFlush() {
     if (!printBatchTimer) {
       printBatchTimer = requestAnimationFrame(flushPrintBatch);
+      printBatchFallback = setTimeout(flushPrintBatch, PRINT_BATCH_MAX_WAIT_MS);
     }
+  }
+
+  function cancelPrintBatchFlush() {
+    if (!printBatchTimer) return;
+    cancelAnimationFrame(printBatchTimer);
+    clearTimeout(printBatchFallback);
+    printBatchTimer = null;
   }
 
   function clearOutputEventBatch() {
@@ -1004,9 +1015,6 @@
       stats.runCount >= PRINT_BATCH_MAX_RUNS ||
       stats.charCount >= PRINT_BATCH_MAX_CHARS
     ) {
-      if (printBatchTimer) {
-        cancelAnimationFrame(printBatchTimer);
-      }
       flushPrintBatch();
       return;
     }
@@ -1017,10 +1025,7 @@
   function clearTextLayer() {
     // Clear pending batch to avoid ghost text
     printBatch.clear();
-    if (printBatchTimer) {
-      cancelAnimationFrame(printBatchTimer);
-      printBatchTimer = null;
-    }
+    cancelPrintBatchFlush();
 
     // Fast DOM clear - textContent is faster than removeChild loop
     screen.textContent = '';
@@ -1884,6 +1889,7 @@
     const id = runId;
     setTimeout(async () => {
       if (id !== runId) return; // the user started something else
+      flushPrintBatch(); // what the program before printed last
       await resetRuntimeState({ keepsFiles: true, keepsScreen });
       commonValues = common;
       executeProgram(code, name, keepsScreen);
@@ -4218,10 +4224,7 @@
     for (const element of document.querySelectorAll?.('.canvas-input, .qb-dialog, .qb-note') || []) element.remove();
 
     // Cancel any pending print batch
-    if (printBatchTimer) {
-      cancelAnimationFrame(printBatchTimer);
-      printBatchTimer = null;
-    }
+    cancelPrintBatchFlush();
     printBatch.clear();
     clearOutputEventBatch();
 

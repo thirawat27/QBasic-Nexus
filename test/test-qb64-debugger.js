@@ -6,7 +6,9 @@
  */
 
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const Module = /** @type {any} */ (require('node:module'));
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -234,6 +236,84 @@ function waitFor(predicate, timeoutMs = 3000) {
       const response = sent.find((m) => m.type === 'response');
       assert.equal(response.success, false);
       assert.match(response.message, /\$DEBUG/);
+    } finally {
+      session.dispose();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const isEarly of [false, true]) {
+    await test(`stopping the debugger ${isEarly ? 'before the program connects ' : ''}ends the program`, async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qbnx-debug-'));
+      const file = path.join(dir, 'game.bas');
+      fs.writeFileSync(file, '$DEBUG\nPRINT 1\n');
+      const sent = [];
+      let program;
+      let disposed = false;
+      const load = Module._load;
+      Module._load = function patched(request, ...rest) {
+        if (request !== 'vscode') return load.call(this, request, ...rest);
+        // Like the terminal of a Windows program with a window of its own.
+        const createTerminal = ({ env }) => {
+          program = spawn(process.execPath, ['-e',
+            `setTimeout(() => require('net').connect(process.env.QB64DEBUGPORT, '127.0.0.1').on('error', () => {}), ${isEarly ? 500 : 0});
+             setTimeout(() => {}, 30000);`,
+          ], { env: { ...process.env, ...env }, stdio: 'ignore' });
+          return {
+            processId: new Promise(() => {}),
+            exitStatus: undefined,
+            show() {},
+            dispose() {
+              disposed = true;
+              if (process.platform !== 'win32') program.kill();
+            },
+          };
+        };
+        return { window: { createTerminal } };
+      };
+      delete require.cache[require.resolve('../src/debug/debugAdapter')];
+      const { launchInTerminal } = require('../src/debug/debugAdapter');
+      const session = new QB64DebugSession({
+        send: (message) => sent.push(message),
+        compile: async () => path.join(dir, 'game.exe'),
+        launch: launchInTerminal,
+      });
+      try {
+        await session.handleMessage({ type: 'request', seq: 1, command: 'launch', arguments: { program: file } });
+        assert.ok(program, JSON.stringify(sent));
+        if (!isEarly) await waitFor(() => session._socket);
+        await session.handleMessage({ type: 'request', seq: 2, command: 'disconnect', arguments: {} });
+        await waitFor(() => program.exitCode !== null || program.signalCode !== null, 10000);
+        assert.ok(disposed, 'the terminal stays open');
+      } finally {
+        Module._load = load;
+        session.dispose();
+        program?.kill();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  await test('stopping the debugger while the program is compiled does not start it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qbnx-debug-'));
+    const program = path.join(dir, 'game.bas');
+    fs.writeFileSync(program, '$DEBUG\nPRINT 1\n');
+    let finish;
+    let launched = false;
+    const session = new QB64DebugSession({
+      send() {},
+      compile: () => new Promise((resolve) => { finish = () => resolve('game.exe'); }),
+      launch: () => {
+        launched = true;
+        return { kill() {} };
+      },
+    });
+    try {
+      const launch = session.handleMessage({ type: 'request', seq: 1, command: 'launch', arguments: { program } });
+      await session.handleMessage({ type: 'request', seq: 2, command: 'disconnect', arguments: {} });
+      finish();
+      await launch;
+      assert.equal(launched, false);
     } finally {
       session.dispose();
       fs.rmSync(dir, { recursive: true, force: true });

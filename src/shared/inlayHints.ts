@@ -45,7 +45,7 @@ export interface InlayHintOptions {
   /** Known procedures by normalized name (see indexProcedures). */
   procedures: Map<string, { proc: { params: string[] } }>;
   /** Built-in functions; only those with two or more parameters are hinted. */
-  builtins?: Record<string, { params?: string[] }>;
+  builtins?: Record<string, { params?: string[]; isFirstOptional?: boolean }>;
   /** Upper-cased keyword and function names that never get a type hint. */
   reserved?: Set<string>;
   parameterNames?: boolean;
@@ -66,6 +66,7 @@ function computeInlayHints(lines: string[], options: InlayHintOptions): Computed
 
   if (options.parameterNames !== false) {
     const callable = new Map();
+    const firstOptional = new Set();
     for (const [normName, entry] of options.procedures) {
       if (entry.proc.params.length > 0) callable.set(normName, entry.proc.params);
     }
@@ -74,6 +75,7 @@ function computeInlayHints(lines: string[], options: InlayHintOptions): Computed
       const normName = normalizeName(name);
       if (Array.isArray(data?.params) && data.params.length >= 2 && !callable.has(normName)) {
         callable.set(normName, data.params);
+        if (data.isFirstOptional) firstOptional.add(normName);
       }
     }
 
@@ -88,8 +90,11 @@ function computeInlayHints(lines: string[], options: InlayHintOptions): Computed
         continue;
       }
       const args = getCallArguments(lines[site.line], site);
+      // `SCREEN (13)` is the statement, not SCREEN(row, column).
+      if (site.normName === 'SCREEN' && args.length < 2) continue;
+      const skipped = firstOptional.has(site.normName) && args.length < params.length ? 1 : 0;
       args.forEach((arg, index) => {
-        const param = params[index];
+        const param = params[index + skipped];
         if (!param) return;
         // `Draw x, y` with params (x, y) is already self-describing.
         if (stripSuffix(arg.text) === stripSuffix(param)) return;

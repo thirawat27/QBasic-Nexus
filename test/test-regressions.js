@@ -410,25 +410,38 @@ function makeToken() {
   };
 }
 
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function assertBuildStops(prefix = '') {
   setWorkspace({ 'prog.bas': 'PRINT 1' });
   const started = path.join(root, 'started');
   const finished = path.join(root, 'finished');
+  for (const file of [started, finished]) fs.rmSync(file, { force: true });
   const { token, cancel } = makeToken();
   const { build } = buildWith(
     `${prefix}
      const fs = require('fs');
-     fs.writeFileSync(${JSON.stringify(started)}, '');
-     setTimeout(() => fs.writeFileSync(${JSON.stringify(finished)}, ''), 5000);`,
+     fs.writeFileSync(${JSON.stringify(started)}, String(process.pid));
+     setTimeout(() => fs.writeFileSync(${JSON.stringify(finished)}, ''), 30000);`,
     token,
   );
-  await waitFor(() => fs.existsSync(started), 'the compiler to start');
+  await waitFor(() => fs.existsSync(started) && fs.readFileSync(started, 'utf8'), 'the compiler to start');
+  const pid = Number(fs.readFileSync(started, 'utf8'));
   const startedAt = Date.now();
   cancel();
   const error = await build;
   assert(error?.canceled, `Expected a canceled build, got ${error}`);
-  await delay(Math.max(0, startedAt + 5500 - Date.now()));
+  // How fast that is depends on the computer: PowerShell can take seconds to start.
+  await waitFor(() => !isRunning(pid), 'the program the compiler started to stop');
   assert(!fs.existsSync(finished), 'The program the compiler started ran to its end');
+  console.log(`     Stopped after ${Date.now() - startedAt} ms`);
 }
 
 test('Stopping a build stops the programs the compiler started', () => assertBuildStops());

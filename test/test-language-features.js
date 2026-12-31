@@ -331,6 +331,27 @@ test('parameter hints for user procedures and multi-parameter built-ins', () => 
   assert.equal(same.length, 0);
 });
 
+test('hints of INSTR and _INSTRREV know that the start can be left out', () => {
+  const labels = (line) =>
+    computeInlayHints([line], { procedures: new Map(), builtins: FUNCTIONS }).map((h) => h.label);
+  assert.deepEqual(labels('p = INSTR(a$, "x")'), ['string:', 'find:']);
+  assert.deepEqual(labels('p = INSTR(5, a$, "x")'), ['start:', 'string:', 'find:']);
+  assert.deepEqual(labels('p = _INSTRREV(a$, "x")'), ['text:', 'find:']);
+  assert.deepEqual(labels('p = _INSTRREV(5, a$, "x")'), ['start:', 'text:', 'find:']);
+  assert.match(FUNCTIONS._INSTRREV.documentation, /_INSTRREV\(\[start,\] text, find\)/);
+});
+
+test('parameters of built-in functions are names, never code of the runtime', () => {
+  for (const [name, { params }] of Object.entries(FUNCTIONS)) {
+    for (const param of params) assert.doesNotMatch(param, /^_|runtime|^arg\d/i, `${name}(${params})`);
+  }
+  assert.deepEqual(FUNCTIONS._DEST.params, []);
+  assert.deepEqual(FUNCTIONS._BLEND.params, ['imageHandle']);
+  assert.deepEqual(FUNCTIONS._PRINTWIDTH.params, ['text$', 'imageHandle']);
+  // The statement SCREEN (13) is not the function SCREEN(row, column).
+  assert.deepEqual(computeInlayHints(['SCREEN (13)'], { procedures: new Map(), builtins: FUNCTIONS }), []);
+});
+
 test('type hints mark only the first use of a suffixed variable', () => {
   const hints = computeInlayHints(['count% = 1', 'count% = count% + 1', 'PRINT LEFT$("a", 1)'], {
     procedures: new Map(),

@@ -335,6 +335,27 @@ async function runInCrt(source, setup = () => {}, browser = {}) {
   return printed;
 }
 
+test('output arrives while the window is hidden, also of a program that ends in CHAIN', async () => {
+  const code = (source) => new Transpiler().transpile(source, 'web');
+  let output = '';
+  let send;
+  const { sandbox } = loadCrtRuntime((message, receive) => {
+    send = receive;
+    if (message.type === 'crt_event' && message.event.kind === 'output') output += message.event.text;
+    if (message.type === 'load_program') {
+      queueMicrotask(() => receive({
+        type: 'file_data', id: message.id, data: { name: 'second.bas', code: code('PRINT "second"'), error: '' },
+      }));
+    }
+  });
+  // A browser draws no frames for a window that is minimized or covered.
+  Object.assign(sandbox, { setTimeout, clearTimeout, performance, requestAnimationFrame: () => 1 });
+  send({ type: 'execute', code: code('PRINT "first"\nCHAIN "second"'), filename: 'first.bas' });
+  const deadline = Date.now() + 3000;
+  while (!output.includes('second\n') && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert(/first\n[^]*second\n/.test(output), `The output was ${JSON.stringify(output)}`);
+});
+
 test('RUN and CHAIN start another program of the folder', async () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'qbasic-nexus-chain-'));
   const { WebviewManager } = loadWebviewManager();

@@ -7,6 +7,7 @@
  * Results are written to the JSON file named by QBNX_TEST_RESULTS.
  */
 
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const vscode = require('vscode');
@@ -119,6 +120,20 @@ async function run() {
       'vscode.executeSignatureHelpProvider', doc.uri, new vscode.Position(7, text.indexOf('(') + 2), '(');
     assert(help && help.signatures.length > 0, 'no signature help');
     return help.signatures[0].label;
+  });
+
+  await test('signature help of INSTR marks the right argument with and without a start', async () => {
+    const active = async (content) => {
+      const doc = await vscode.workspace.openTextDocument({ language: 'qbasic', content });
+      const help = await vscode.commands.executeCommand(
+        'vscode.executeSignatureHelpProvider', doc.uri, new vscode.Position(0, content.length), ',');
+      const signature = help.signatures[help.activeSignature];
+      return `${signature.label} ${signature.parameters[help.activeParameter].label}`;
+    };
+    const short = await active('p = INSTR(a$, ');
+    assert(short === 'INSTR(string, find) find', short);
+    const long = await active('p = INSTR(5, a$, ');
+    assert(long === 'INSTR(start, string, find) find', long);
   });
 
   await test('go to definition jumps into the $INCLUDEd file', async () => {
@@ -460,6 +475,42 @@ async function run() {
       assert(stopped.body.reason === 'breakpoint', `stopped for ${stopped.body.reason}`);
       assert(line === 4, `stopped at line ${line}, expected 4`);
       return `stopped (${stopped.body.reason}) at line ${line}, then terminated`;
+    } finally {
+      vscode.debug.removeBreakpoints([breakpoint]);
+      tracker.dispose();
+    }
+  });
+
+  await test('stopping the debugger ends the program', async () => {
+    const doc = await open('debugme.bas');
+    const breakpoint = new vscode.SourceBreakpoint(new vscode.Location(doc.uri, new vscode.Position(3, 0)));
+    let stopped = false;
+    const tracker = vscode.debug.registerDebugAdapterTrackerFactory('qb64', {
+      createDebugAdapterTracker: () => ({
+        onDidSendMessage(message) {
+          if (message.event === 'stopped') stopped = true;
+        },
+      }),
+    });
+    // Other copies of the program can be from another test run.
+    const running = () => {
+      const [command, args] = process.platform === 'win32'
+        ? ['tasklist', ['/fi', 'IMAGENAME eq debugme.exe', '/fo', 'csv', '/nh']]
+        : ['ps', ['-A', '-o', 'comm,pid']];
+      const lines = execFileSync(command, args, { encoding: 'utf8' }).split('\n');
+      return lines.filter((line) => line.includes('debugme')).map((line) => /\d+/.exec(line)[0]);
+    };
+    const others = running();
+    const isRunning = () => running().some((pid) => !others.includes(pid));
+    vscode.debug.addBreakpoints([breakpoint]);
+    try {
+      await vscode.debug.startDebugging(vscode.workspace.workspaceFolders[0], {
+        type: 'qb64', request: 'launch', name: 'test', program: doc.uri.fsPath,
+      });
+      await waitFor(() => stopped, 240000, 500);
+      assert(isRunning(), 'the program is not running');
+      await vscode.debug.stopDebugging();
+      await waitFor(() => !isRunning(), 10000);
     } finally {
       vscode.debug.removeBreakpoints([breakpoint]);
       tracker.dispose();

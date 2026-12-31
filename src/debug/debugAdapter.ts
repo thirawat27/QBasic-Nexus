@@ -7,9 +7,13 @@
 
 import vscode = require('vscode');
 import path = require('path');
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { CONFIG } from '../extension/constants';
 import { getConfig } from '../extension/utils';
 import { QB64DebugSession, DEBUG_METACOMMAND_RE } from './qb64DebugSession';
+
+const execFileAsync = promisify(execFile);
 
 async function compileForDebug(programPath, log) {
   const {
@@ -32,6 +36,26 @@ async function compileForDebug(programPath, log) {
   return compileWithQB64({ uri }, compilerPath, channel);
 }
 
+/**
+ * The pid of the program at the other end of a connection to `serverPort`, or
+ * null. Windows only: see launchInTerminal.
+ */
+async function findConnectedProgram(programPort: number, serverPort: number): Promise<number | null> {
+  const netstat = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'netstat.exe');
+  const { stdout } = await execFileAsync(netstat, ['-ano'], {
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  for (const line of stdout.split(/\r?\n/)) {
+    // The name of the state is in the language of Windows.
+    const match = /^\s*TCP\s+\S+:(\d+)\s+\S+:(\d+)\s.*?(\d+)\s*$/.exec(line);
+    if (match && Number(match[1]) === programPort && Number(match[2]) === serverPort) {
+      return Number(match[3]) || null;
+    }
+  }
+  return null;
+}
+
 function launchInTerminal(exePath, { cwd, env }) {
   const terminal = vscode.window.createTerminal({
     name: `QB64 Debug: ${path.basename(exePath)}`,
@@ -40,7 +64,32 @@ function launchInTerminal(exePath, { cwd, env }) {
     env,
   });
   terminal.show(true);
-  return { kill: () => terminal.dispose() };
+
+  // On Windows, closing the terminal does not end a program that has a window
+  // of its own, and `terminal.processId` never settles for one. So the program
+  // is found by its connection to the debugger.
+  let pid: number | null = null;
+  let isKilled = false;
+  const endProgram = () => {
+    if (!pid || !isKilled) return;
+    try {
+      process.kill(pid);
+    } catch {
+      // Already gone.
+    }
+  };
+  return {
+    connected: async (programPort: number, serverPort: number) => {
+      if (process.platform !== 'win32') return;
+      pid = await findConnectedProgram(programPort, serverPort).catch(() => null);
+      endProgram();
+    },
+    kill: () => {
+      isKilled = true;
+      endProgram();
+      terminal.dispose();
+    },
+  };
 }
 
 class QB64InlineDebugAdapter {
@@ -149,5 +198,6 @@ function registerDebugger(context) {
 }
 
 export {
+  launchInTerminal,
   registerDebugger,
 };

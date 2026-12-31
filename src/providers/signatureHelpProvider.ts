@@ -45,14 +45,17 @@ class QBasicSignatureHelpProvider {
     if (!signatureData || !Array.isArray(signatureData.params)) return null;
 
     const help = new vscode.SignatureHelp();
-    help.signatures = [
-      _getOrBuildSig(
-        `${signatureContext.kind}:${signatureContext.name}`,
-        signatureContext.name,
-        signatureData,
-      ),
-    ];
+    const cacheKey = `${signatureContext.kind}:${signatureContext.name}`;
+    help.signatures = [_getOrBuildSig(cacheKey, signatureContext.name, signatureData)];
     help.activeSignature = 0;
+    if (signatureData.isFirstOptional) {
+      // Without the first parameter, until there is one argument too many for that.
+      const params = signatureData.params.slice(1);
+      help.signatures.unshift(
+        _getOrBuildSig(`${cacheKey}:short`, signatureContext.name, { ...signatureData, params }),
+      );
+      if (signatureContext.activeParameter >= params.length) help.activeSignature = 1;
+    }
     help.activeParameter = Math.min(
       signatureContext.activeParameter,
       Math.max(0, signatureData.params.length - 1),

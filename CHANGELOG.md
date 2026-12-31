@@ -2,6 +2,20 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [Unreleased]
+
+### 🐛 Bug Fixes
+
+- **The Retro CRT also shows output while VS Code is minimized or covered.** The text of `PRINT` waited until the window was visible again.
+- **What a program prints right before `CHAIN` or `RUN` no longer gets lost.**
+- **Stopping the debugger ends the program.** On Windows a program with a window of its own kept running. Stopping while the program is still being compiled no longer starts it afterwards.
+- **Parameter names of `INSTR` and `_INSTRREV` fit the arguments** when the start position is left out. `INSTR(a$, "x")` was shown as `start:` and `string:`. The help of `_INSTRREV` had its parameters in the wrong order.
+- **Suggestions for about 50 functions, such as `_DEST`, `_BLEND` and `_SNDOPEN`, no longer insert internal names** like `_runtimegetDest` into your program.
+
+### 📖 Documentation
+
+- Seven more pictures in the showcase of the README.
+
 ## [2.0.11] - 2026-12-31
 
 ### 🐛 Bug Fixes
