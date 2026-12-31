@@ -1,5 +1,6 @@
 import { KEYWORDS, FUNCTIONS } from '../../languageData';
 import { PATTERNS } from '../providers/patterns';
+import { LIBRARY_END_RE, LIBRARY_START_RE } from './blockScanner';
 import { STRING_OR_COMMENT_RE } from './sourceText';
 
 const BUILTIN_NAMES = new Set(
@@ -177,18 +178,30 @@ function buildSemanticTokenSpans(text = '') {
   const globalTypes = new Map();
   const globalLabels = new Map();
   const scopes = [];
+  /** Parameters of a DECLARE SUB or a library SUB: it has no body, only its own line. */
+  const declarationScopes = new Map();
   /** "line:start:end" of the fields of a TYPE. */
   const typeMembers = new Set<string>();
   const maskedLines = lines.map(maskNonCode);
 
   let currentScope = null;
   let currentTypeBlock = null;
+  let inLibrary = false;
 
   for (let lineNumber = 0; lineNumber < lines.length; lineNumber++) {
     const codeOnly = maskedLines[lineNumber];
     const trimmed = codeOnly.trim();
 
     if (!trimmed) {
+      continue;
+    }
+
+    if (LIBRARY_START_RE.test(trimmed)) {
+      inLibrary = true;
+      continue;
+    }
+    if (LIBRARY_END_RE.test(trimmed)) {
+      inLibrary = false;
       continue;
     }
 
@@ -203,7 +216,7 @@ function buildSemanticTokenSpans(text = '') {
           ? codeOnly.indexOf(paramsText, nameStart + name.length)
           : -1;
 
-      currentScope = {
+      const scope = {
         name,
         type,
         startLine: lineNumber,
@@ -211,7 +224,12 @@ function buildSemanticTokenSpans(text = '') {
         locals: new Map(),
         params: new Map(),
       };
-      scopes.push(currentScope);
+      if (inLibrary || /^DECLARE\b/i.test(trimmed)) {
+        declarationScopes.set(lineNumber, scope);
+      } else {
+        currentScope = scope;
+        scopes.push(scope);
+      }
 
       registerDefinition(globalFunctions, name, {
         name,
@@ -226,7 +244,7 @@ function buildSemanticTokenSpans(text = '') {
         lineNumber,
         paramsOffset >= 0 ? paramsOffset : 0,
       )) {
-        registerDefinition(currentScope.params, param.name, {
+        registerDefinition(scope.params, param.name, {
           ...param,
           kind: 'parameter',
         });
@@ -237,6 +255,7 @@ function buildSemanticTokenSpans(text = '') {
     if (currentScope && /^\s*END\s+(?:SUB|FUNCTION)\b/i.test(trimmed)) {
       currentScope.endLine = lineNumber;
       currentScope = null;
+      inLibrary = false;
       continue;
     }
 
@@ -332,7 +351,9 @@ function buildSemanticTokenSpans(text = '') {
     const codeOnly = maskedLines[lineNumber];
     // Scopes stand in the order of their lines.
     while (scopes[scopeIndex]?.endLine < lineNumber) scopeIndex++;
-    const activeScope = scopes[scopeIndex]?.startLine <= lineNumber ? scopes[scopeIndex] : null;
+    const activeScope =
+      declarationScopes.get(lineNumber) ??
+      (scopes[scopeIndex]?.startLine <= lineNumber ? scopes[scopeIndex] : null);
     let match;
 
     WORD_RE.lastIndex = 0;

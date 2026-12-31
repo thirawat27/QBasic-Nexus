@@ -4,6 +4,7 @@
  * Pure functions over source lines, no VS Code dependency.
  */
 
+import { LIBRARY_END_RE, LIBRARY_START_RE } from './blockScanner';
 import { maskCode, normalizeName, makeIdentifierScanner, splitArguments } from './sourceText';
 
 const PROC_HEADER_RE =
@@ -25,6 +26,8 @@ export interface Procedure {
   nameEnd: number;
   endLine: number;
   params: string[];
+  /** Named in a DECLARE LIBRARY block: it has no body. */
+  declaration?: boolean;
 }
 
 /** One mention of a procedure name in code. */
@@ -67,14 +70,23 @@ function parseParameters(paramText: string | undefined): string[] {
 function collectProcedures(lines: string[] = []): Procedure[] {
   const procedures: Procedure[] = [];
   let open: Procedure | null = null;
+  let inLibrary = false;
 
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
-    if (DECLARE_RE.test(line)) continue;
+    if (DECLARE_RE.test(line)) {
+      if (LIBRARY_START_RE.test(line.trim())) inLibrary = true;
+      continue;
+    }
+    if (inLibrary && LIBRARY_END_RE.test(line.trim())) {
+      inLibrary = false;
+      continue;
+    }
 
     if (open && PROC_END_RE.test(line)) {
       open.endLine = index;
       open = null;
+      inLibrary = false;
       continue;
     }
 
@@ -84,7 +96,7 @@ function collectProcedures(lines: string[] = []): Procedure[] {
     const nameStart =
       match[1].length + match[2].length +
       line.slice(match[1].length + match[2].length).search(/\S/);
-    const proc = {
+    const proc: Procedure = {
       name: match[3],
       normName: normalizeName(match[3]),
       kind: match[2].toUpperCase(),
@@ -94,6 +106,10 @@ function collectProcedures(lines: string[] = []): Procedure[] {
       endLine: lines.length - 1,
       params: parseParameters(match[4]),
     };
+    if (inLibrary) {
+      procedures.push({ ...proc, endLine: index, declaration: true });
+      continue;
+    }
     if (open) open.endLine = index - 1;
     procedures.push(proc);
     open = proc;
@@ -146,11 +162,12 @@ function findCallSites(
   const fromLine = Math.max(0, options.fromLine ?? 0);
   const toLine = Math.min(lines.length - 1, options.toLine ?? lines.length - 1);
   const sites: CallSite[] = [];
+  const declarations = new Set(procedures.filter((proc) => proc.declaration).map((proc) => proc.line));
   const scanner = makeIdentifierScanner();
 
   for (let index = fromLine; index <= toLine; index++) {
     const line = lines[index];
-    if (DECLARE_RE.test(line) || PROC_END_RE.test(line)) continue;
+    if (DECLARE_RE.test(line) || PROC_END_RE.test(line) || declarations.has(index)) continue;
 
     const masked = maskCode(line);
     const header = PROC_HEADER_RE.exec(masked);

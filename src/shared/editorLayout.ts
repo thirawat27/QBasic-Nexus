@@ -30,11 +30,12 @@ const UPPER_KEYWORDS = new Set(
   ].map((keyword) => keyword.toUpperCase()),
 );
 
-const FORMAT_TOKEN_RE = /("(?:[^"]|"")*"|'.*|\bREM\b.*)|([a-zA-Z_][a-zA-Z0-9_$%!#&]*)/gi;
+// Group 2: the name after ALIAS is the one in the library, where case matters.
+const FORMAT_TOKEN_RE = /("(?:[^"]|"")*"|'.*|\bREM\b.*)|(?<=\bALIAS\s+)([\w:.]+)|([a-zA-Z_][a-zA-Z0-9_$%!#&]*)/gi;
 
 function capitalizeQBasicLine(text = '') {
-  return text.replace(FORMAT_TOKEN_RE, (match, literal, word) => {
-    if (literal) return literal;
+  return text.replace(FORMAT_TOKEN_RE, (match, literal, alias, word) => {
+    if (literal || alias) return match;
     if (word && UPPER_KEYWORDS.has(word.toUpperCase())) {
       return word.toUpperCase();
     }

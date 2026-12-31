@@ -314,6 +314,30 @@ test('a one-line IF with a comment does not start a block', () => {
   }
 });
 
+test('formatter keeps the name of a library function as it is written', () => {
+  assertEqual(
+    formatQBasicLines(['declare library', 'sub Beep2 ALIAS Beep (byval n&)', 'end declare'])[1],
+    '    SUB Beep2 ALIAS Beep (BYVAL n&)',
+    'The name after ALIAS may not change',
+  );
+});
+
+test('semantic colors of a SUB are not lost after a declaration', () => {
+  const colors = (lines) => buildSemanticTokenSpans(lines.join('\n'))
+    .map((span) => `${span.line}:${span.start} ${span.type} ${span.modifiers.join('+')}`.trim());
+
+  const library = colors([
+    'SUB A (size)', 'DECLARE LIBRARY', 'SUB Other (n&)', 'END DECLARE', 'DIM total', 'total = size', 'END SUB']);
+  for (const expected of ['2:4 function declaration', '2:11 parameter local+declaration', '4:4 variable local+declaration', '5:0 variable local', '5:8 parameter local']) {
+    assertEqual(library.includes(expected), true, `Missing ${expected} in ${library.join(', ')}`);
+  }
+
+  const declared = colors(['DECLARE SUB A (size)', 'DIM SHARED all', 'SUB A (size)', 'DIM total', 'total = size + all', 'END SUB']);
+  for (const expected of ['0:15 parameter local+declaration', '1:11 variable global+declaration', '4:0 variable local', '4:8 parameter local', '4:15 variable global']) {
+    assertEqual(declared.includes(expected), true, `Missing ${expected} in ${declared.join(', ')}`);
+  }
+});
+
 // Laid out as the formatter writes them, with the folds as start-end lines.
 // QB64 2.1 reads all of them this way.
 const BLOCK_LAYOUTS = [

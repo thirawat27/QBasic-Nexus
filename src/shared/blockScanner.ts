@@ -80,6 +80,8 @@ function createBlockReader(inLibrary = false): (code: string) => BlockStep[] {
         steps.push('open');
       } else if (PATTERNS.BLOCK_END.test(statement)) {
         steps.push('close');
+        // The library above is not finished yet.
+        if (/^END\s+(?:SUB|FUNCTION)\b/i.test(statement)) inLibrary = false;
         // NEXT j, i ends two loops.
         if (/^NEXT\b/i.test(statement)) {
           for (const char of statement) if (char === ',') steps.push('close');
@@ -104,6 +106,8 @@ function isInLibrary(lineAt: (index: number) => string, line: number): boolean {
 }
 
 export {
+  LIBRARY_END_RE,
+  LIBRARY_START_RE,
   LINE_NUMBER_RE,
   PROCEDURE_RE,
   createBlockReader,

@@ -232,6 +232,37 @@ test('procedures are collected with parameters and block ranges', () => {
   assert.equal(PROGRAM[6].slice(procs[0].nameStart, procs[0].nameEnd), 'Greet');
 });
 
+test('a library inside a SUB does not end the SUB', () => {
+  const lines = [
+    'SUB Outer',
+    '  DECLARE DYNAMIC LIBRARY "user32"',
+    '    SUB ShowBox ALIAS Outer (BYVAL n&)',
+    '    FUNCTION Tick& ()',
+    '  END DECLARE',
+    '  ShowBox 1',
+    'END SUB',
+    'SUB Last',
+    'END SUB',
+  ];
+  const procs = collectProcedures(lines);
+  assert.deepEqual(
+    procs.map((p) => [p.name, p.line, p.endLine, Boolean(p.declaration)]),
+    [['Outer', 0, 6, false], ['ShowBox', 2, 2, true], ['Tick&', 3, 3, true], ['Last', 7, 8, false]],
+  );
+  const library = [{ file: 'a.bas', analysis: { lines } }];
+  assert.deepEqual(
+    findIncomingCalls(library, 'SHOWBOX').map((g) => [g.caller.name, g.sites.map((s) => s.line)]),
+    [['Outer', [5]]],
+  );
+  // The name after ALIAS belongs to the library.
+  assert.deepEqual(findIncomingCalls(library, 'OUTER'), []);
+});
+
+test('a library that is not finished yet does not hide the next SUB', () => {
+  const procs = collectProcedures(['SUB A', 'DECLARE LIBRARY', 'END SUB', 'SUB B', 'PRINT', 'END SUB']);
+  assert.deepEqual(procs.map((p) => [p.name, p.line, p.endLine]), [['A', 0, 2], ['B', 3, 5]]);
+});
+
 test('call sites skip DECLARE, strings, comments and FUNCTION return assignment', () => {
   const sites = findCallSites(PROGRAM, new Set(['GREET', 'TWICE']));
   assert.deepEqual(
