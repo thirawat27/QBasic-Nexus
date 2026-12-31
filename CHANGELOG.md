@@ -2,6 +2,16 @@
 
 All notable changes to "QBasic Nexus" extension will be documented in this file.
 
+## [2.0.10] - 2026-12-31
+
+### 🐛 Bug Fixes
+
+- **Loops on one line no longer break folding and indentation**, such as `FOR i = 1 TO 3: PRINT i: NEXT` and `DO: LOOP UNTIL INKEY$ <> ""`. A `NEXT` at the end of a line and `NEXT j, i` close their loops too.
+- **An `IF` whose condition continues on the next line with `_`** is seen as the start of a block.
+- **`DECLARE LIBRARY` folds down to `END DECLARE`**, and the `SUB` and `FUNCTION` lines in it are no longer taken for procedures that never end.
+- **Programs with line numbers can be folded.** Formatting still leaves the numbers in their column.
+- **The `DO...LOOP` rewrite of a `GOTO` loop** is no longer offered when the loop crosses the end of a block or another branch of an `IF`.
+
 ## [2.0.9] - 2026-12-31
 
 ### 🐛 Bug Fixes
